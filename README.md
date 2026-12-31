@@ -17,7 +17,7 @@ Windows PC 안에서 Codex와 Claude의 역할을 배정해 공동 작업하거�
 
 ## 시작
 
-**데스크톱 창:** `D:\Integrated_AI\Integrated AI.lnk`를 더블클릭합니다. 전용 아이콘과 주소창·탭이 없는 창이 열립니다. 화면 표시에는 설치된 Microsoft Edge 엔진을 사용하고, 프로그램 서버와 파일은 PC 안에서 실행됩니다. 별도의 웹사이트에 배포하지 않습니다.
+**데스크톱 창:** `D:\Integrated_AI\Integrated AI.lnk`를 더블클릭합니다. 콘솔 없는 실행기가 로컬 서버를 시작하고, 전용 아이콘과 주소창·탭이 없는 Edge 앱 창을 엽니다. 프로그램 서버와 파일은 PC 안에서 실행됩니다. 별도의 웹사이트에 배포하지 않습니다.
 
 기존 브라우저 방식으로 실행하려면 PowerShell에서 다음을 실행하고 `http://127.0.0.1:8765`를 엽니다.
 
@@ -29,7 +29,7 @@ Set-Location 'D:\Integrated_AI'
 Node.js 20 이상이 필요합니다. 별도 npm 패키지 설치는 필요하지 않습니다. 모의 실행은 CLI 로그인 없이 작동합니다.
 실제 실행에는 설치·로그인된 Codex CLI와 Claude CLI가 필요합니다. 설치 위치가 바뀌면 `config.json`의 `providers.codex`, `providers.claude` 절대 경로를 수정하세요. Windows Claude 경로는 `claude.exe`를 지정합니다.
 
-데스크톱 창을 닫으면 해당 창이 시작한 로컬 서버도 종료됩니다. 작업 실행 중에 창을 닫은 경우 작업을 끊지 않도록 서버를 계속 실행합니다. 다시 바로가기를 열어 진행 상태를 확인할 수 있습니다. 바로가기가 없어졌다면 `create-shortcut.ps1`을 실행해 다시 만들 수 있습니다.
+데스크톱 창을 닫으면 해당 창이 시작한 로컬 서버도 종료됩니다. 작업 실행 중에 창을 닫은 경우 작업을 끊지 않도록 서버를 계속 실행합니다. 다시 바로가기를 열어 진행 상태를 확인할 수 있습니다. 바로가기가 없어졌다면 `create-shortcut.ps1`을 실행해 다시 만들 수 있습니다. `IntegratedAI.Launcher.exe`는 이 PC에서 `build-launcher.ps1`로 생성되며 Git에는 소스 `Launcher.cs`와 빌드 스크립트만 저장합니다.
 
 ## 사용
 
