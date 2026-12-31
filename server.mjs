@@ -7,7 +7,7 @@ import { ChatStore } from './src/chats.mjs';
 import { ProjectStore } from './src/projects.mjs';
 import { Scheduler } from './src/scheduler.mjs';
 import { Engine } from './src/engine.mjs';
-import { inside, isReadOnlyWorkspace, listSourceFiles, validateRequest, validateWorkspaceRoot } from './src/safety.mjs';
+import { PROVIDER_EFFORTS, inside, isReadOnlyWorkspace, listSourceFiles, validateRequest, validateWorkspaceRoot } from './src/safety.mjs';
 import { pickFolder } from './src/folder-picker.mjs';
 import { listProviderModels } from './src/models.mjs';
 
@@ -77,6 +77,8 @@ const server = http.createServer(async (req, res) => {
         maxRounds: config.maxRounds, maxSelectedFiles: config.maxSelectedFiles,
         maxConcurrentRuns: config.maxConcurrentRuns ?? 2,
         modelOptions: config.modelOptions ?? {},
+        effortOptions: Object.fromEntries(Object.entries(PROVIDER_EFFORTS).map(([name, set]) => [name, [...set]])),
+        effortNote: 'codex의 허용 값은 선택한 모델에 따라 달라질 수 있어 모델/노력 조합까지 사전 검증되지는 않습니다.',
         providers: Object.fromEntries(Object.entries(config.providers).map(([name, executable]) => [name, fs.existsSync(executable)])) });
     }
     if (req.method === 'GET' && pathname === '/api/models') {

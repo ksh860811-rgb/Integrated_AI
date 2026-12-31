@@ -9,10 +9,17 @@ Windows PC 안에서 Codex, Claude, Antigravity의 역할을 배정해 작업하
 - **대기열이 있는 실행 스케줄러**: 기본적으로 최대 2개의 작업까지 동시에 실행되고, 한도를 넘는 요청은 사라지지 않고 대기 상태(`queued`, 대기열 순번 표시)로 남아 자리가 나면 자동으로 시작됩니다. 서로 다른 프로젝트의 작업은 동시에 진행할 수 있지만, 같은 프로젝트(쓰기 가능한 폴더)에서는 실제 AI 호출 작업을 한 번에 하나씩만 실행해 파일 덮어쓰기를 막습니다. 모의 실행은 프로젝트별 직렬화 대상이 아닙니다
 - 프로그램 종료 중 실행 중이던 작업은 재시작 후 `interrupted`로 표시되며, 사용자가 직접 **이어서 실행**을 눌러야 다시 시작됩니다. 반면 시작되지 못하고 대기열에만 있던 작업은 부작용이 없었으므로 재시작 시 자동으로 대기열 순서대로 다시 제출됩니다
 - 작업 폴더별 채팅을 만들고, 같은 채팅에서 후속 요청과 이전 결과 요약을 이어서 사용
-- **수행 → 독립 검토**: HEAD가 계획, 수행자가 작성, 검토자가 독립 검토, HEAD가 최종 확인
-- **협업**: HEAD가 계획, 참여자 A와 B가 제안을 주고받은 뒤 HEAD가 통합·최종 확인
-- **분업**: HEAD가 두 부분을 정하고 수행자 A와 B가 각 부분을 맡은 뒤 HEAD가 통합·최종 확인
-- 세 역할에 Codex, Claude, Antigravity를 선택하고 역할마다 모델 ID 지정 가능. 모델 입력을 비우면 CLI 기본값 사용
+- **작업 방식 자동 결정(auto)**: `workflow`를 비워두거나 `"auto"`로 보내면 HEAD가 계획 단계에서 목표의 범위와 검증 필요성을 보고 solo·review·collaborate·split 중 하나를 선택하고 이유가 되는 완료 조건·세부 작업을 함께 정합니다. 특정 작업 방식을 강제하려면 기존처럼 `workflow`에 명시적으로 지정하면 HEAD의 선택보다 우선합니다
+- **단독(solo)**: HEAD 역할의 AI 한 대가 계획, 수행, 최종 확인을 모두 담당합니다. solo에서는 head 외 역할을 지정할 수 없으며, 지정하면 무시되지 않고 요청이 거부됩니다
+- **수행 → 독립 검토(review)**: HEAD가 계획, 수행자가 작성, 검토자가 독립 검토, HEAD가 최종 확인
+- **협업(collaborate)**: HEAD가 계획, 참여자 A와 B가 제안을 주고받은 뒤 HEAD가 통합·최종 확인
+- **분업(split)**: HEAD가 두 부분을 정하고 수행자 A와 B가 각 부분을 맡은 뒤 HEAD가 통합·최종 확인
+- **역할별 고정(pin)**: 요청에 `pins: { head: { provider, model, effort }, builder: {...}, workerA: {...}, workerB: {...}, reviewer: {...} }`를 보내면 해당 역할의 AI·모델·추론 노력이 HEAD의 제안보다 항상 우선합니다. 기존처럼 `roles`·`models` 필드만 보내도 동일하게 고정값으로 취급됩니다
+- **협업·분업에서도 독립 검토자 유지**: collaborate나 split에서 `reviewer`를 고정하면 HEAD의 통합 결과를 그 검토자가 별도로 검토한 뒤에만 HEAD가 최종 확인합니다
+- **역할 고정 호환성 매트릭스**: `reviewer` 고정은 review·collaborate·split과 호환되며 항상 독립 검토를 실행합니다(HEAD가 자동으로 solo를 선택했다면 review로 전환). `workerA`/`workerB` 고정은 collaborate·split이 필요하며, HEAD가 자동으로 solo나 review를 선택했다면 collaborate로 전환합니다(이미 split이면 그대로 유지). `builder` 고정은 review가 필요하며, HEAD가 자동으로 다른 방식을 선택했다면 review로 전환합니다. `builder`와 `workerA`/`workerB`를 함께 고정하는 것은 서로 다른 작업 방식을 요구하므로 요청 검증 단계에서 바로 거부됩니다(조용히 하나를 무시하지 않음). 모든 자동 전환은 실행 기록에 `override` 이벤트로 남습니다. 명시적으로 작업 방식을 지정한 경우, 그 방식이 쓸 수 없는 역할을 고정하면(예: review에 `workerA`, collaborate에 `builder`) 요청 검증 단계에서 거부되며, `reviewer`는 collaborate·split에서 예외적으로 항상 허용됩니다. solo를 명시한 경우 head 외 모든 고정이 거부됩니다. collaborate나 split에서 HEAD가 역할 추천(`roleSuggestions.reviewer`)으로 독립 검토자를 제안하면 사용자가 고정하지 않아도 그 검토를 실행합니다
+- HEAD가 계획 뒤에 확정한 작업 방식과 역할 배정은 실행 상태의 `resolvedWorkflow`·`resolvedRoles`·`resolvedModels`·`resolvedEfforts`에 저장됩니다
+- 검토를 통과하면 HEAD가 결과 파일 이름과 역할, 남은 확인 사항을 포함한 최종 답변을 작성해 `result.finalAnswer`에 저장하며, 채팅 화면에는 이 최종 답변이 표시됩니다(이전 버전 결과는 요약으로 대체 표시)
+- 세 역할에 Codex, Claude, Antigravity를 선택하고 역할마다 모델 ID와 추론 노력을 지정할 수 있습니다. 추론 노력 값은 CLI마다 달라 `/api/health`의 `effortOptions`에 AI별 허용 값이 제공되며(Claude/Codex: low·medium·high·xhigh·max, Antigravity: none·low·medium·high·xhigh·max), 지정한 AI에 맞지 않는 값은 거부되고 조용히 다른 값으로 바뀌지 않습니다. Codex는 모델에 따라 실제 허용 값이 달라질 수 있어 모델·노력 조합까지 사전 검증되지는 않습니다. 모델·추론 노력 입력을 비우면 CLI 기본값 사용
 - 단계·담당 AI·경과 시간·검토 왕복·오류·결과 파일 표시
 - 최대 5회 검토 왕복, 중단과 체크포인트 기반 이어서 실행
 - 선택한 파일을 실행 폴더로 복사하여 분석. 모의 실행과 보호된 폴더는 원본에 쓰지 않음

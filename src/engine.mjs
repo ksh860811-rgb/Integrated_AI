@@ -2,10 +2,32 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { callProvider } from './providers.mjs';
 import { applyPresentation, createDocument, createMockPresentation, extractDocument } from './office.mjs';
-import { inside, validateOutputFiles } from './safety.mjs';
+import { inside, validateOutputFiles, validateProviderToken, validateModelToken, validateEffortToken,
+  validateEffortForProvider, checkProviderAvailability, ROLE_DEFAULTS, WORKFLOW_ROLE_KEYS } from './safety.mjs';
 import { applyWorkspaceOutput } from './workspace-output.mjs';
 
+const WORKFLOW_VALUES = new Set(['solo', 'review', 'collaborate', 'split']);
+const MOCK_WORKFLOW_CYCLE = ['solo', 'review', 'collaborate', 'split'];
+
+export function pickMockWorkflow(goal) {
+  let hash = 0;
+  for (const ch of String(goal)) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
+  return MOCK_WORKFLOW_CYCLE[hash % MOCK_WORKFLOW_CYCLE.length];
+}
+
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+function availableProviders(config) {
+  return Object.entries(config.providers ?? {})
+    .filter(([, executable]) => executable && fs.existsSync(executable))
+    .map(([name]) => name);
+}
+
+function pinnedConstraintsText(pins) {
+  const entries = Object.entries(pins ?? {}).filter(([, pin]) => pin && (pin.provider || pin.model || pin.effort));
+  if (!entries.length) return '없음';
+  return entries.map(([key, pin]) => `${key}=${[pin.provider, pin.model, pin.effort].filter(Boolean).join('/')}`).join(', ');
+}
 
 function parseObject(raw, label) {
   const text = String(raw).trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '');
@@ -31,15 +53,28 @@ export function inferOutputType(goal, inputs) {
 }
 
 function mockResponse(kind, context, round) {
-  if (kind === 'plan') return {
-    summary: '모의 과제의 범위를 확인하고 결과를 검토합니다.',
-    outputType: inferOutputType(context.goal, context.inputs),
-    acceptance: ['원본 파일 보존', '결과물 생성', '검토 기록 확인'],
-    subtasks: ['자료의 핵심 메시지 정리', '표현과 검증 항목 정리']
-  };
+  if (kind === 'plan') {
+    const workflow = context.requestWorkflow === 'auto' ? pickMockWorkflow(context.goal) : context.requestWorkflow;
+    const roleSuggestions = workflow === 'review' ? { builder: { provider: 'codex' }, reviewer: { provider: 'claude' } }
+      : (workflow === 'collaborate' || workflow === 'split')
+        ? { workerA: { provider: 'claude' }, workerB: { provider: 'antigravity' }, reviewer: { provider: 'claude' } }
+      : {};
+    return {
+      summary: '모의 과제의 범위를 확인하고 결과를 검토합니다.',
+      outputType: inferOutputType(context.goal, context.inputs),
+      acceptance: ['원본 파일 보존', '결과물 생성', '검토 기록 확인'],
+      subtasks: ['자료의 핵심 메시지 정리', '표현과 검증 항목 정리'],
+      workflow, roleSuggestions
+    };
+  }
   if (kind === 'review') return round === 1 && context.rounds > 1
     ? { decision: 'REVISE', summary: '첫 검토에서 표현 보완을 요청합니다.', issues: [{ severity: 'minor', message: '결과에 검증 항목을 명확히 표시하세요.' }] }
     : { decision: 'PASS', summary: '모의 검토가 완료되었습니다.', issues: [] };
+  if (kind === 'finalAnswer') {
+    const files = (context.finalFiles ?? []).join(', ') || '없음';
+    const caveats = (context.finalIssues ?? []).map(issue => issue.message).join('; ') || '없음';
+    return { finalAnswer: `목표 "${context.goal}"에 대한 결과를 정리했습니다. 결과 파일: ${files}. 확인 필요 사항: ${caveats}.` };
+  }
   const pptEdits = [];
   if (context.taskType === 'presentation' && context.presentation?.slides?.length) {
     const first = context.presentation.slides.flatMap(slide =>
@@ -59,8 +94,28 @@ function validatePlan(value, context) {
   const outputType = value.outputType ?? inferOutputType(context.goal, context.inputs);
   if (!['text', 'document', 'presentation'].includes(outputType)) throw new Error('HEAD가 선택한 결과 형식이 올바르지 않습니다.');
   if (outputType === 'presentation' && !context.presentation) throw new Error('PPT 수정에는 입력 PPT 파일이 필요합니다.');
+  let workflow;
+  if (context.requestWorkflow === 'auto') {
+    workflow = String(value.workflow ?? '').trim();
+    if (!WORKFLOW_VALUES.has(workflow)) throw new Error('HEAD가 작업 방식을 결정하지 못했습니다.');
+  } else {
+    workflow = context.requestWorkflow;
+  }
+  const roleSuggestions = {};
+  if (value.roleSuggestions && typeof value.roleSuggestions === 'object') {
+    for (const key of ['builder', 'workerA', 'workerB', 'reviewer']) {
+      const suggestion = value.roleSuggestions[key];
+      if (!suggestion || typeof suggestion !== 'object') continue;
+      const entry = {};
+      if (suggestion.provider !== undefined) entry.provider = validateProviderToken(suggestion.provider, `${key} 추천 AI`);
+      if (suggestion.model !== undefined) entry.model = validateModelToken(suggestion.model, `${key} 추천 모델`);
+      if (suggestion.effort !== undefined) entry.effort = validateEffortToken(suggestion.effort, `${key} 추천 추론 노력`);
+      roleSuggestions[key] = entry;
+    }
+  }
   return { summary: value.summary.slice(0, 4000), acceptance: value.acceptance.slice(0, 12).map(String),
-    outputType, subtasks: Array.isArray(value.subtasks) ? value.subtasks.slice(0, 2).map(String) : [] };
+    outputType, subtasks: Array.isArray(value.subtasks) ? value.subtasks.slice(0, 2).map(String) : [],
+    workflow, roleSuggestions };
 }
 
 function validateProposal(value, context) {
@@ -115,10 +170,11 @@ async function sourceContext(store, state, config) {
   }
   const text = clipped(extracts.join('\n\n'), 20000);
   if (text.length > config.maxPromptChars - 45000) throw new Error('입력 문서의 추출 텍스트가 너무 깁니다.');
-  return { goal: state.request.goal, rounds: state.request.rounds,
+  return { goal: state.request.goal, rounds: state.request.rounds, requestWorkflow: state.request.workflow,
     taskType: state.request.taskType === 'auto' ? inferOutputType(state.request.goal, inputs) : state.request.taskType,
     history: state.request.history ?? [],
-    sourceText: text || '선택된 입력 파일 없음. 사용자의 목표만 사용합니다.', presentation, inputs };
+    sourceText: text || '선택된 입력 파일 없음. 사용자의 목표만 사용합니다.', presentation, inputs,
+    pins: state.request.pins ?? {}, availableProviders: availableProviders(config) };
 }
 
 function baseRules(context) {
@@ -126,7 +182,12 @@ function baseRules(context) {
 }
 
 function planPrompt(context) {
-  return `${baseRules(context)}\n\nHEAD 역할: 이 목표의 범위와 완료 조건을 정하고 결과 형식을 text, document, presentation 중 선택하세요. 입력 PPT 수정은 presentation, 새 Word 문서 작성은 document로 선택하세요. presentation은 입력 PPT가 있을 때만 가능합니다. JSON: {"summary":"...","outputType":"text","acceptance":["..."],"subtasks":["부분 A","부분 B"]}. 실제 코드는 작성하지 마세요.`;
+  const pinnedText = pinnedConstraintsText(context.pins);
+  const availableText = context.availableProviders?.length ? context.availableProviders.join(', ') : '확인 필요';
+  const workflowInstruction = context.requestWorkflow === 'auto'
+    ? `이 목표를 가장 잘 달성할 작업 방식을 solo(단독 수행), review(수행자+독립 검토자), collaborate(참여자 A·B 협업), split(참여자 A·B 분업) 중 하나로 선택하고 "workflow" 필드에 쓰세요. 목표의 범위와 검증 필요성을 근거로 판단하세요. 선택한 방식에 필요한 역할에 적합한 AI를 "roleSuggestions"에 제안할 수 있습니다. 예: {"builder":{"provider":"codex"}} 또는 {"workerA":{"provider":"claude"},"workerB":{"provider":"antigravity"}}. 사용자가 이미 지정(고정)한 역할은 절대 무시하지 마세요: 지정된 역할 - ${pinnedText}. reviewer가 지정되어 있으면 solo를 선택하지 말고 review 이상의 방식을 선택하세요. workerA 또는 workerB가 지정되어 있으면 collaborate나 split처럼 두 참여자를 쓰는 방식을 선택하세요. roleSuggestions는 사용 가능한 AI(${availableText}) 중에서만 제안하세요.`
+    : `작업 방식은 이미 ${context.requestWorkflow}로 정해져 있습니다. workflow 필드는 쓰지 않아도 됩니다. 지정(고정)된 역할 - ${pinnedText}. roleSuggestions는 사용 가능한 AI(${availableText}) 중에서만 제안하세요.`;
+  return `${baseRules(context)}\n\nHEAD 역할: 이 목표의 범위와 완료 조건을 정하고 결과 형식을 text, document, presentation 중 선택하세요. 입력 PPT 수정은 presentation, 새 Word 문서 작성은 document로 선택하세요. presentation은 입력 PPT가 있을 때만 가능합니다. ${workflowInstruction} JSON: {"summary":"...","outputType":"text","acceptance":["..."],"subtasks":["부분 A","부분 B"],"workflow":"...","roleSuggestions":{}}. 실제 코드는 작성하지 마세요.`;
 }
 
 function proposalPrompt(context, plan, extra = '') {
@@ -135,6 +196,15 @@ function proposalPrompt(context, plan, extra = '') {
 
 function reviewPrompt(context, plan, proposal) {
   return `${baseRules(context)}\n\n계획: ${clipped(plan, 5000)}\n\n검토 대상 결과: ${clipped(proposal, 20000)}\n\nREVIEWER 역할: 목표 충족, 근거, 파일 범위, PPT 원문 유지, 통계적 오해 가능성을 검토하세요. 중대한 문제가 있거나 판단할 자료가 부족하면 REVISE로 답하세요. JSON: {"decision":"PASS 또는 REVISE","summary":"...","issues":[{"severity":"major 또는 minor","message":"..."}]}.`;
+}
+
+function finalAnswerPrompt(context, plan, proposal, review, outputPaths) {
+  return `${baseRules(context)}\n\n계획: ${clipped(plan.summary, 3000)}\n\n최종 결과 요약: ${clipped(proposal.summary, 6000)}\n\n검토 요약: ${clipped(review.summary, 3000)}\n\n결과 파일 목록: ${outputPaths.join(', ') || '없음'}\n\nHEAD 역할: 사용자에게 보여줄 최종 답변을 자연어로 작성하세요. 결과 파일 이름과 각 파일의 역할, 아직 해결되지 않은 항목이나 주의할 점을 포함하세요. JSON: {"finalAnswer":"..."}.`;
+}
+
+function validateFinalAnswer(value) {
+  if (!value || typeof value.finalAnswer !== 'string' || !value.finalAnswer.trim()) throw new Error('HEAD 최종 답변 형식이 올바르지 않습니다.');
+  return { finalAnswer: value.finalAnswer.trim().slice(0, 6000) };
 }
 
 export class Engine {
@@ -156,9 +226,12 @@ export class Engine {
   }
 
   async step(id, key, roleKey, kind, context, prompt, signal, round) {
-    const request = this.store.read(id).request;
-    const provider = request.roles[roleKey] ?? (roleKey === 'workerA' ? request.roles.builder : request.roles.reviewer);
-    const model = request.models?.[roleKey] ?? '';
+    const state = this.store.read(id);
+    const request = state.request;
+    const provider = state.resolvedRoles?.[roleKey] ?? request.pins?.[roleKey]?.provider ??
+      request.roles?.[roleKey] ?? ROLE_DEFAULTS[roleKey];
+    const model = state.resolvedModels?.[roleKey] ?? request.pins?.[roleKey]?.model ?? request.models?.[roleKey] ?? '';
+    const effort = state.resolvedEfforts?.[roleKey] ?? request.pins?.[roleKey]?.effort ?? request.efforts?.[roleKey] ?? '';
     if (!provider) throw new Error(`${roleKey} 역할에 AI가 지정되지 않았습니다.`);
     const saved = this.store.loadCheckpoint(id, key);
     if (saved) {
@@ -173,7 +246,7 @@ export class Engine {
       if (signal.aborted) throw new Error('사용자가 실행을 중단했습니다.');
       value = mockResponse(kind, context, round);
     } else {
-      const raw = await callProvider({ config: this.config, provider, model, prompt,
+      const raw = await callProvider({ config: this.config, provider, model, effort, prompt,
         runDirectory: this.store.directory(id), key, signal, onProgress: progress => {
           this.store.update(id, { progress: { key, provider, ...progress, at: new Date().toISOString() } });
         } });
@@ -181,7 +254,8 @@ export class Engine {
     }
     if (signal.aborted) throw new Error('사용자가 실행을 중단했습니다.');
     const checked = kind === 'plan' ? validatePlan(value, context)
-      : kind === 'review' ? validateReview(value) : validateProposal(value, context);
+      : kind === 'review' ? validateReview(value)
+      : kind === 'finalAnswer' ? validateFinalAnswer(value) : validateProposal(value, context);
     this.store.checkpoint(id, key, checked);
     this.store.event(id, { kind: 'complete', stage: key, provider, message: `${provider} 작업을 마쳤습니다.` });
     return checked;
@@ -198,18 +272,64 @@ export class Engine {
       const context = await sourceContext(store, state, this.config);
       const plan = await this.step(id, 'plan', 'head', 'plan', context, planPrompt(context), signal, 0);
       context.taskType = plan.outputType ?? context.taskType;
-      store.update(id, { outputType: context.taskType });
+
+      let resolvedWorkflow = state.request.workflow !== 'auto' ? state.request.workflow : plan.workflow;
+      if (!WORKFLOW_VALUES.has(resolvedWorkflow)) throw new Error('작업 방식을 확인할 수 없습니다.');
+      if (state.request.workflow === 'auto') {
+        // builder+workerA/workerB together is rejected up front in validateRequest,
+        // so builder and worker pins never compete here.
+        const pins = state.request.pins ?? {};
+        const builderPinned = Boolean(pins.builder);
+        const workerPinned = Boolean(pins.workerA || pins.workerB);
+        const reviewerPinned = Boolean(pins.reviewer);
+        const from = resolvedWorkflow;
+        if (builderPinned && resolvedWorkflow !== 'review') {
+          resolvedWorkflow = 'review';
+          store.event(id, { kind: 'override', stage: 'routing', message: `HEAD가 ${from}을(를) 선택했지만 builder 역할이 지정되어 review로 전환했습니다.` });
+        } else if (workerPinned && (resolvedWorkflow === 'solo' || resolvedWorkflow === 'review')) {
+          resolvedWorkflow = 'collaborate';
+          store.event(id, { kind: 'override', stage: 'routing', message: `HEAD가 ${from}을(를) 선택했지만 참여자 A/B 역할이 지정되어 collaborate로 전환했습니다.` });
+        } else if (reviewerPinned && resolvedWorkflow === 'solo') {
+          resolvedWorkflow = 'review';
+          store.event(id, { kind: 'override', stage: 'routing', message: 'HEAD가 solo를 선택했지만 reviewer 역할이 지정되어 review로 전환했습니다.' });
+        }
+      }
+      // Explicit workflows with pins the chosen workflow cannot use are already
+      // rejected at request validation, so no further explicit+pin check is needed here.
+      const roleKeys = [...WORKFLOW_ROLE_KEYS[resolvedWorkflow]];
+      const hasIndependentReviewer = resolvedWorkflow !== 'solo' && resolvedWorkflow !== 'review' &&
+        Boolean(state.request.pins?.reviewer || plan.roleSuggestions?.reviewer);
+      if (hasIndependentReviewer && !roleKeys.includes('reviewer')) roleKeys.push('reviewer');
+      const resolvedRoles = {};
+      const resolvedModels = {};
+      const resolvedEfforts = {};
+      for (const key of roleKeys) {
+        const pin = state.request.pins?.[key];
+        const suggestion = plan.roleSuggestions?.[key];
+        resolvedRoles[key] = pin?.provider ?? suggestion?.provider ?? state.request.roles?.[key] ?? ROLE_DEFAULTS[key];
+        resolvedModels[key] = pin?.model ?? suggestion?.model ?? state.request.models?.[key] ?? '';
+        resolvedEfforts[key] = pin?.effort ?? suggestion?.effort ?? state.request.efforts?.[key] ?? '';
+        if (resolvedEfforts[key]) validateEffortForProvider(resolvedEfforts[key], resolvedRoles[key], `${key} 역할 추론 노력`);
+        if (!state.request.mock) checkProviderAvailability(this.config, resolvedRoles[key], key);
+      }
+      store.update(id, { outputType: context.taskType, resolvedWorkflow, resolvedRoles, resolvedModels,
+        resolvedEfforts, hasIndependentReviewer });
+      state = store.read(id);
+
       let previous = null;
       let issues = [];
       for (let round = 1; round <= state.request.rounds; round++) {
         store.update(id, { round });
         const extra = previous ? `직전 제안: ${clipped(previous, 16000)}\n검토·검증 의견: ${clipped(issues, 5000)}\n의견을 반영해 수정하세요.` : '';
         let proposal;
-        if (state.request.workflow === 'review') {
+        if (resolvedWorkflow === 'solo') {
+          proposal = await this.step(id, `round${round}_head_exec`, 'head', 'proposal', context,
+            proposalPrompt(context, plan, extra), signal, round);
+        } else if (resolvedWorkflow === 'review') {
           proposal = await this.step(id, `round${round}_builder`, 'builder', 'proposal', context,
             proposalPrompt(context, plan, extra), signal, round);
         } else {
-          const split = state.request.workflow === 'split';
+          const split = resolvedWorkflow === 'split';
           const partA = split ? `담당 부분 A: ${plan.subtasks[0] ?? '핵심 내용'}` : '독립적인 제안 A를 작성하세요.';
           const partB = split ? `담당 부분 B: ${plan.subtasks[1] ?? '검증 내용'}` : '독립적인 제안 B를 작성하세요.';
           const a = await this.step(id, `round${round}_worker_a`, 'workerA', 'proposal', context,
@@ -222,13 +342,13 @@ export class Engine {
             proposalPrompt(context, plan, `두 제안을 통합하고 충돌의 해결 근거를 summary에 적으세요.\n제안 A: ${clipped(finalA, 12000)}\n제안 B: ${clipped(b, 12000)}\n${extra}`), signal, round);
         }
         store.event(id, { kind: 'check', stage: `round${round}_verify`, message: '파일 경로·크기·PPT 도형 범위를 검증했습니다.' });
-        if (state.request.workflow === 'review') {
+        if (resolvedWorkflow === 'review' || hasIndependentReviewer) {
           const independent = await this.step(id, `round${round}_reviewer`, 'reviewer', 'review', context,
             reviewPrompt(context, plan, proposal), signal, round);
           if (independent.decision === 'REVISE') {
             issues = independent.issues;
             previous = proposal;
-            store.event(id, { kind: 'revision', stage: `round${round}_reviewer`, provider: state.request.roles.reviewer,
+            store.event(id, { kind: 'revision', stage: `round${round}_reviewer`, provider: resolvedRoles.reviewer,
               message: `독립 검토 의견 ${issues.length}건으로 다음 회차를 진행합니다.` });
             continue;
           }
@@ -240,16 +360,20 @@ export class Engine {
           const outputPaths = proposal.files.map(file => file.path);
           if (context.taskType === 'document') outputPaths.push('document_reviewed.docx');
           if (context.taskType === 'presentation' && context.presentation) outputPaths.push('presentation_reviewed.pptx');
+          context.finalFiles = outputPaths;
+          context.finalIssues = finalReview.issues;
+          const finalAnswer = await this.step(id, `round${round}_final_answer`, 'head', 'finalAnswer', context,
+            finalAnswerPrompt(context, plan, proposal, finalReview, outputPaths), signal, round);
           const workspace = applyWorkspaceOutput(this.config,
             { ...state.request, workspaceRoot: state.request.workspaceRoot ?? this.config.sourceRoot }, runDirectory, outputPaths);
           store.update(id, { status: 'completed', stage: 'completed', result: { summary: proposal.summary,
-            review: finalReview.summary, files: store.outputFiles(id), workspace }, progress: null });
+            review: finalReview.summary, finalAnswer: finalAnswer.finalAnswer, files: store.outputFiles(id), workspace }, progress: null });
           store.event(id, { kind: 'complete', stage: 'completed', message: '검토가 통과했고 새 출력 폴더에 결과를 저장했습니다.' });
           return;
         }
         issues = finalReview.issues;
         previous = proposal;
-        store.event(id, { kind: 'revision', stage: `round${round}_head_final`, provider: state.request.roles.head,
+        store.event(id, { kind: 'revision', stage: `round${round}_head_final`, provider: resolvedRoles.head,
           message: `HEAD 최종 검토 의견 ${issues.length}건으로 다음 회차를 진행합니다.` });
       }
       store.update(id, { status: 'needs_review', stage: 'needs_review', error: '설정된 왕복 안에 검토를 통과하지 못했습니다.' });

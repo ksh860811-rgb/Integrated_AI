@@ -82,7 +82,7 @@ export class ChatStore {
       const state = this.runStore.read(turn.runId);
       return { ...turn, status: state.status, stage: state.stage, error: state.error,
         queuePosition: state.queuePosition ?? null,
-        summary: state.result?.summary ?? '', outputFiles: this.runStore.outputFiles(turn.runId) };
+        summary: state.result?.finalAnswer ?? state.result?.summary ?? '', outputFiles: this.runStore.outputFiles(turn.runId) };
     }) };
   }
 

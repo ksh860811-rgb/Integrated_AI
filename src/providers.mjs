@@ -22,7 +22,33 @@ function stopTree(child) {
   }
 }
 
-export async function callProvider({ config, provider, model = '', prompt, runDirectory, key, signal, onProgress }) {
+export function buildProviderCommand({ provider, executable, model = '', effort = '', runDirectory, answerPath, cliTimeoutMinutes }) {
+  if (provider === 'codex') {
+    const args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--cd', runDirectory, '--output-last-message', answerPath, '-'];
+    if (effort) args.splice(1, 0, '--effort', effort);
+    if (model) args.splice(1, 0, '--model', model);
+    return { file: executable, args };
+  }
+  if (provider === 'antigravity') {
+    const args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan',
+      '--print-timeout', `${cliTimeoutMinutes}m`];
+    if (model) args.push('--model', model);
+    if (effort) args.push('--effort', effort);
+    return { file: executable, args };
+  }
+  if (process.platform === 'win32' && /\.cmd$/i.test(executable)) {
+    const modelArgs = model ? ` --model "${model}"` : '';
+    const effortArgs = effort ? ` --effort "${effort}"` : '';
+    const args = ['/d', '/s', '/c', `"${executable}" -p "Respond to the supplied request only. Do not modify files or use tools." --output-format text --permission-mode plan --permission-prompts none --tools "" --no-session-persistence${modelArgs}${effortArgs}`];
+    return { file: process.env.ComSpec || 'cmd.exe', args };
+  }
+  const args = ['-p', 'Respond to the supplied request only. Do not modify files or use tools.', '--output-format', 'text', '--permission-mode', 'plan', '--permission-prompts', 'none', '--tools', '', '--no-session-persistence'];
+  if (model) args.push('--model', model);
+  if (effort) args.push('--effort', effort);
+  return { file: executable, args };
+}
+
+export async function callProvider({ config, provider, model = '', effort = '', prompt, runDirectory, key, signal, onProgress }) {
   if (!['codex', 'claude', 'antigravity'].includes(provider)) throw new Error('알 수 없는 AI입니다.');
   const executable = config.providers?.[provider];
   if (!executable || !fs.existsSync(executable)) throw new Error(`${provider} CLI 경로를 확인하세요: config.json`);
@@ -37,25 +63,8 @@ export async function callProvider({ config, provider, model = '', prompt, runDi
   const stderrPath = path.join(dir, `${key}.stderr.log`);
   fs.writeFileSync(promptPath, prompt, 'utf8');
 
-  let file;
-  let args;
-  if (provider === 'codex') {
-    file = executable;
-    args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--cd', runDirectory, '--output-last-message', answerPath, '-'];
-    if (model) args.splice(1, 0, '--model', model);
-  } else if (provider === 'antigravity') {
-    file = executable;
-    args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan',
-      '--print-timeout', `${config.cliTimeoutMinutes}m`];
-    if (model) args.push('--model', model);
-  } else if (process.platform === 'win32' && /\.cmd$/i.test(executable)) {
-    file = process.env.ComSpec || 'cmd.exe';
-    args = ['/d', '/s', '/c', `"${executable}" -p "Respond to the supplied request only. Do not modify files or use tools." --output-format text --permission-mode plan --permission-prompts none --tools "" --no-session-persistence`];
-  } else {
-    file = executable;
-    args = ['-p', 'Respond to the supplied request only. Do not modify files or use tools.', '--output-format', 'text', '--permission-mode', 'plan', '--permission-prompts', 'none', '--tools', '', '--no-session-persistence'];
-    if (model) args.push('--model', model);
-  }
+  const { file, args } = buildProviderCommand({ provider, executable, model, effort, runDirectory, answerPath,
+    cliTimeoutMinutes: config.cliTimeoutMinutes });
 
   const child = spawn(file, args, { cwd: runDirectory, env: cleanEnvironment(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = fs.openSync(stdoutPath, 'w');

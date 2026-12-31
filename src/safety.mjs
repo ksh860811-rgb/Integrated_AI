@@ -4,8 +4,25 @@ import path from 'node:path';
 export const INPUT_EXTENSIONS = new Set(['.pptx', '.docx', '.md', '.txt', '.sas', '.r', '.py']);
 export const OUTPUT_EXTENSIONS = new Set(['.md', '.txt', '.sas', '.r', '.py', '.js', '.mjs', '.json', '.csv', '.html', '.css']);
 const BLOCKED_SEGMENTS = new Set(['.git', '.env', 'node_modules', '.codex', '.claude', '.aws']);
-const WORKFLOWS = new Set(['review', 'collaborate', 'split']);
-const PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
+export const WORKFLOWS = new Set(['auto', 'solo', 'review', 'collaborate', 'split']);
+export const PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
+// Per-CLI reasoning-effort levels. Codex's accepted set also depends on the selected
+// model, which this program does not enumerate, so codex validation stays permissive
+// at the token level and is not claimed to be a fully prevalidated model/effort pair.
+export const PROVIDER_EFFORTS = {
+  claude: new Set(['low', 'medium', 'high', 'xhigh', 'max']),
+  antigravity: new Set(['none', 'low', 'medium', 'high', 'xhigh', 'max']),
+  codex: new Set(['low', 'medium', 'high', 'xhigh', 'max'])
+};
+export const EFFORTS = new Set([...PROVIDER_EFFORTS.claude, ...PROVIDER_EFFORTS.antigravity, ...PROVIDER_EFFORTS.codex]);
+export const ROLE_KEYS = ['head', 'builder', 'workerA', 'workerB', 'reviewer'];
+export const ROLE_DEFAULTS = { head: 'codex', builder: 'codex', reviewer: 'claude', workerA: 'claude', workerB: 'antigravity' };
+export const WORKFLOW_ROLE_KEYS = {
+  solo: ['head'],
+  review: ['head', 'builder', 'reviewer'],
+  collaborate: ['head', 'workerA', 'workerB'],
+  split: ['head', 'workerA', 'workerB']
+};
 
 export function validateWorkspaceRoot(config, value) {
   if (typeof value !== 'string' || !path.isAbsolute(value.trim())) throw new Error('작업 폴더의 절대 경로를 입력하세요.');
@@ -88,23 +105,106 @@ export function resolveInputs(config, selectedFiles) {
   });
 }
 
+export function validateProviderToken(value, label = 'AI') {
+  if (!PROVIDERS.has(value)) throw new Error(`${label} 이름이 올바르지 않습니다.`);
+  return value;
+}
+
+export function validateModelToken(value, label = '모델') {
+  const model = String(value ?? '').trim();
+  if (model.length > 120 || (model && !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(model))) {
+    throw new Error(`${label} 이름이 올바르지 않습니다.`);
+  }
+  return model;
+}
+
+export function validateEffortToken(value, label = '추론 노력') {
+  const effort = String(value ?? '').trim();
+  if (effort && !EFFORTS.has(effort)) throw new Error(`${label} 값이 올바르지 않습니다: ${effort}`);
+  return effort;
+}
+
+// Must run once the role's provider is finally known (pin > suggestion > default),
+// since the same effort token can be valid for one CLI and invalid for another.
+export function validateEffortForProvider(effort, provider, label = '추론 노력') {
+  if (!effort) return effort;
+  const allowed = PROVIDER_EFFORTS[provider];
+  if (!allowed || !allowed.has(effort)) {
+    throw new Error(`${label}: ${provider}에서 지원하지 않는 추론 노력 값입니다: ${effort}`);
+  }
+  return effort;
+}
+
+export function checkProviderAvailability(config, provider, label) {
+  if (!config.providers) return;
+  const executable = config.providers[provider];
+  if (!executable || !fs.existsSync(executable)) {
+    throw new Error(`${label} 역할의 ${provider} CLI 경로를 확인하세요: config.json`);
+  }
+}
+
+function readPin(body, key) {
+  const pin = body.pins?.[key];
+  const provider = pin?.provider ?? body.roles?.[key];
+  const model = pin?.model ?? body.models?.[key];
+  const effort = pin?.effort ?? body.efforts?.[key];
+  if (provider === undefined && model === undefined && effort === undefined) return null;
+  const result = {};
+  if (provider !== undefined) result.provider = validateProviderToken(provider, `${key} 역할 AI`);
+  if (model !== undefined) result.model = validateModelToken(model, `${key} 역할 모델`);
+  if (effort !== undefined) result.effort = validateEffortToken(effort, `${key} 역할 추론 노력`);
+  return result;
+}
+
 export function validateRequest(config, body) {
   if (!body || typeof body !== 'object') throw new Error('요청 형식이 올바르지 않습니다.');
   const goal = String(body.goal ?? '').trim();
   if (goal.length < 5 || goal.length > 4000) throw new Error('목표는 5~4000자로 입력하세요.');
-  const workflow = body.workflow ?? 'review';
+  const workflow = body.workflow ?? 'auto';
   if (!WORKFLOWS.has(workflow)) throw new Error('알 수 없는 작업 방식입니다.');
-  const roleKeys = workflow === 'review' ? ['head', 'builder', 'reviewer'] : ['head', 'workerA', 'workerB'];
-  const defaults = { head: 'codex', builder: 'codex', reviewer: 'claude', workerA: 'claude', workerB: 'antigravity' };
-  const roles = Object.fromEntries(roleKeys.map(key => [key, body.roles?.[key] ?? defaults[key]]));
-  if (Object.values(roles).some(value => !PROVIDERS.has(value))) throw new Error('AI 역할 배정이 올바르지 않습니다.');
-  const models = Object.fromEntries(roleKeys.map(key => [key, String(body.models?.[key] ?? '').trim()]));
-  if (Object.values(models).some(value => value.length > 120 || (value && !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(value)))) {
-    throw new Error('모델 이름이 올바르지 않습니다.');
+
+  const pins = {};
+  for (const key of ROLE_KEYS) {
+    const pin = readPin(body, key);
+    if (pin) pins[key] = pin;
   }
+  if (pins.builder && (pins.workerA || pins.workerB)) {
+    throw new Error('builder 역할과 참여자 A/B 역할은 서로 다른 작업 방식을 요구하므로 함께 지정할 수 없습니다.');
+  }
+  if (workflow !== 'auto') {
+    const incompatible = {
+      solo: ['builder', 'workerA', 'workerB', 'reviewer'],
+      review: ['workerA', 'workerB'],
+      collaborate: ['builder'],
+      split: ['builder']
+    }[workflow] ?? [];
+    for (const key of incompatible) {
+      if (pins[key]) throw new Error(`${workflow} 작업 방식에서는 ${key} 역할을 지정할 수 없습니다.`);
+    }
+  }
+
+  const mock = body.mock !== false;
+  if (!mock) {
+    for (const key of Object.keys(pins)) {
+      if (pins[key].provider) checkProviderAvailability(config, pins[key].provider, key);
+    }
+  }
+
+  let roles = {};
+  let models = {};
+  let efforts = {};
+  if (workflow !== 'auto') {
+    const roleKeys = WORKFLOW_ROLE_KEYS[workflow];
+    roles = Object.fromEntries(roleKeys.map(key => [key, pins[key]?.provider ?? ROLE_DEFAULTS[key]]));
+    models = Object.fromEntries(roleKeys.map(key => [key, pins[key]?.model ?? '']));
+    efforts = Object.fromEntries(roleKeys.map(key => [key, pins[key]?.effort ?? '']));
+    for (const key of roleKeys) {
+      if (efforts[key]) validateEffortForProvider(efforts[key], roles[key], `${key} 역할 추론 노력`);
+    }
+  }
+
   const rounds = Number(body.rounds ?? config.maxRounds);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > config.maxRounds) throw new Error(`왕복 횟수는 1~${config.maxRounds}회입니다.`);
-  const mock = body.mock !== false;
   const externalTransfer = body.externalTransfer === true;
   if (!mock && !externalTransfer) throw new Error('실제 AI 호출 전 외부 전송 확인이 필요합니다.');
   const taskType = body.taskType ?? 'auto';
@@ -120,7 +220,7 @@ export function validateRequest(config, body) {
   if (inputs.some(x => x.relative.toLowerCase().endsWith('.pptx')) && inputs.length > 1) {
     throw new Error('PPT 파일은 한 번에 하나만 선택하세요.');
   }
-  return { goal, workflow, roles, models, rounds, mock, externalTransfer, taskType,
+  return { goal, workflow, roles, models, efforts, pins, rounds, mock, externalTransfer, taskType,
     workspaceRoot: config.sourceRoot, inputs };
 }
 
