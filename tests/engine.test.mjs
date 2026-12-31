@@ -66,7 +66,7 @@ test('document mode creates a readable Word result in the run folder', async () 
     taskType: 'document', selectedFiles: [], rounds: 1, mock: true });
   const state = store.create(request);
   engine.start(state.id);
-  const finished = await waitFor(store, state.id, ['completed', 'failed'], 20000);
+  const finished = await waitFor(store, state.id, ['completed', 'failed'], 60000);
   assert.equal(finished.status, 'completed', finished.error);
   const result = path.join(store.directory(state.id), 'output', 'document_reviewed.docx');
   assert.ok(fs.statSync(result).size > 0);

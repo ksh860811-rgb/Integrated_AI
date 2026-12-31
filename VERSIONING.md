@@ -36,6 +36,7 @@ git log --oneline --decorate -5
 - `v0.1.0`: 최초 작동 초안
 - `v0.1.1`: PowerShell 터미널 창 없이 실행되는 GUI 바로가기
 - `v0.2.0`: 작업 폴더별 채팅, 작업 방식별 역할, Antigravity CLI, 역할별 모델 선택
+- `v0.2.1`: Word 변환 테스트의 대기 시간을 Office 시작 지연에 맞게 조정
 
 ## GitHub를 나중에 사용할 때
 
