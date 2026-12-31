@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Integrated AI Workbench</title>
   <link rel="stylesheet" href="/style.css">
+  <link rel="stylesheet" href="/workbench.css">
 </head>
 <body>
   <header class="topbar">
@@ -12,8 +13,21 @@
     <div class="top-right"><span id="connection" class="connection">연결 확인 중</span><span class="local-pill">LOCAL · 127.0.0.1</span></div>
   </header>
   <main class="layout">
+    <aside class="chat-sidebar panel">
+      <div class="panel-heading"><span class="eyebrow">WORKSPACES</span><h2>채팅</h2><p>작업 폴더별로 대화를 관리합니다.</p></div>
+      <button id="new-chat" class="secondary" type="button">＋ 새 채팅</button>
+      <label class="folder-label">작업 폴더
+        <div class="folder-input"><input id="workspace-path" type="text" placeholder="예: D:\\Work\\Project"><button id="pick-folder" class="secondary" type="button">찾기</button></div>
+      </label>
+      <p class="muted folder-note">모의 실행과 보호된 폴더는 읽기 전용입니다. 실제 작업은 검토 완료 후 결과를 이 폴더에 반영합니다.</p>
+      <div class="section-title">최근 채팅</div>
+      <div id="chat-list" class="chat-list"><p class="empty">채팅을 불러오는 중...</p></div>
+      <div class="section-title">이전 실행</div>
+      <div id="legacy-list" class="chat-list"><p class="empty">이전 기록을 읽는 중...</p></div>
+    </aside>
     <aside class="control panel">
-      <div class="panel-heading"><span class="eyebrow">NEW MISSION</span><h1>작업 요청</h1><p>역할을 정하고 목표를 입력하세요.</p></div>
+      <div class="panel-heading"><span class="eyebrow">CURRENT CHAT</span><h1>작업 요청</h1><p id="current-chat-label">새 채팅을 만들거나 이전 채팅을 선택하세요.</p></div>
+      <div id="conversation" class="conversation"><p class="empty">이 채팅의 요청과 결과가 여기에 표시됩니다.</p></div>
       <form id="run-form">
         <label>작업 방식
           <select id="workflow">
@@ -22,30 +36,24 @@
             <option value="split">부분 분업 → 통합</option>
           </select>
         </label>
-        <label>작업 종류
-          <select id="task-type">
-            <option value="text">코드·텍스트 결과</option>
-            <option value="document">Word 문서 만들기</option>
-            <option value="presentation">PPT 문구·도형 색상</option>
-          </select>
-        </label>
         <label>목표
-          <textarea id="goal" rows="5" maxlength="4000" placeholder="예: 익명 모의 PPT의 핵심 문구를 간결하게 정리하고 검토해 주세요."></textarea>
+          <textarea id="goal" rows="8" maxlength="4000" placeholder="이 채팅에서 수행할 작업을 입력하세요. 결과 형식은 HEAD가 요청 내용과 선택 파일을 보고 판단합니다."></textarea>
         </label>
-        <div class="section-title">AI 역할</div>
+        <div class="section-title">AI 역할 <span class="muted">모델 이름은 비워 두면 CLI 기본값</span></div>
         <div class="role-grid">
-          <label>HEAD<select id="head"><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
-          <label>BUILDER<select id="builder"><option value="codex">Codex</option><option value="claude">Claude</option></select></label>
-          <label>REVIEWER<select id="reviewer"><option value="claude">Claude</option><option value="codex">Codex</option></select></label>
+          <label><span id="head-title">HEAD · 계획·최종 확인</span><select id="head"></select><input id="head-model" list="head-model-options" placeholder="기본 모델"></label>
+          <label><span id="slot-a-title">수행자</span><select id="slot-a"></select><input id="slot-a-model" list="slot-a-model-options" placeholder="기본 모델"></label>
+          <label><span id="slot-b-title">검토자</span><select id="slot-b"></select><input id="slot-b-model" list="slot-b-model-options" placeholder="기본 모델"></label>
         </div>
+        <datalist id="head-model-options"></datalist><datalist id="slot-a-model-options"></datalist><datalist id="slot-b-model-options"></datalist>
         <label>최대 검토 왕복 <span id="round-value">5회</span>
           <input id="rounds" type="range" min="1" max="5" value="5">
         </label>
-        <div class="section-title">참고 파일 <span class="muted">선택한 파일만 사용</span></div>
+        <div class="section-title">참고 파일 <span class="muted">현재 작업 폴더에서 선택한 파일만 사용</span></div>
         <input id="file-search" type="search" placeholder="파일명 검색" aria-label="참고 파일 검색">
         <div id="file-list" class="file-list"><span class="muted">파일 목록을 읽는 중...</span></div>
         <label class="checkline"><input id="mock" type="checkbox" checked><span><strong>모의 실행</strong><small>실제 AI 서비스를 호출하지 않습니다.</small></span></label>
-        <label class="checkline transfer" id="transfer-line"><input id="transfer" type="checkbox"><span><strong>외부 AI 전송 확인</strong><small>목표와 선택한 파일의 추출 텍스트가 각 서비스로 전달될 수 있습니다.</small></span></label>
+        <label class="checkline transfer" id="transfer-line"><input id="transfer" type="checkbox"><span><strong>외부 AI 전송 확인</strong><small>목표, 이전 채팅 요약, 선택 파일의 추출 텍스트가 각 서비스로 전달될 수 있습니다.</small></span></label>
         <div class="actions"><button id="start" class="primary" type="submit">▶ 실행 시작</button></div>
       </form>
       <p id="form-message" class="message" role="status"></p>
@@ -57,9 +65,9 @@
         <div class="starfield"></div>
         <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
         <div class="center-core"><span class="core-glow"></span><span class="core-label">WORKFLOW<br>ENGINE</span></div>
-        <div class="role-node head" data-role="head"><span class="orb"></span><div class="role-label"><small>HEAD · 지휘</small><strong id="head-name">Codex</strong><span id="head-state">대기</span></div></div>
-        <div class="role-node builder" data-role="builder"><span class="orb"></span><div class="role-label"><small>BUILDER · 수행</small><strong id="builder-name">Codex</strong><span id="builder-state">대기</span></div></div>
-        <div class="role-node reviewer" data-role="reviewer"><span class="orb"></span><div class="role-label"><small>REVIEWER · 검토</small><strong id="reviewer-name">Claude</strong><span id="reviewer-state">대기</span></div></div>
+        <div class="role-node head" data-role="head"><span class="orb"></span><div class="role-label"><small>HEAD · 계획·최종 확인</small><strong id="head-name">Codex</strong><span id="head-state">대기</span></div></div>
+        <div class="role-node builder" data-role="slot-a"><span class="orb"></span><div class="role-label"><small id="stage-a-title">수행자</small><strong id="slot-a-name">Codex</strong><span id="slot-a-state">대기</span></div></div>
+        <div class="role-node reviewer" data-role="slot-b"><span class="orb"></span><div class="role-label"><small id="stage-b-title">검토자</small><strong id="slot-b-name">Claude</strong><span id="slot-b-state">대기</span></div></div>
         <div class="stage-footer"><span id="stage-line">실행할 작업을 선택하세요.</span><span id="elapsed">00:00</span></div>
       </div>
       <div class="run-controls"><button id="stop" disabled>■ 작업 중단</button><button id="resume" disabled>↻ 이어서 실행</button><span id="run-id" class="muted"></span></div>
@@ -67,13 +75,12 @@
     </section>
 
     <aside class="inspector panel">
-      <div class="tabs"><button class="tab active" data-tab="events">진행 기록</button><button class="tab" data-tab="outputs">결과 파일</button><button class="tab" data-tab="history">이전 실행</button></div>
+      <div class="tabs"><button class="tab active" data-tab="events">진행 기록</button><button class="tab" data-tab="outputs">결과 파일</button></div>
       <section id="events-panel" class="tab-panel"><div id="events" class="events"><p class="empty">작업을 시작하면 단계별 기록이 여기에 표시됩니다.</p></div></section>
       <section id="outputs-panel" class="tab-panel hidden"><div id="outputs" class="outputs"><p class="empty">아직 생성된 결과가 없습니다.</p></div></section>
-      <section id="history-panel" class="tab-panel hidden"><div id="history" class="history"><p class="empty">이전 실행을 읽는 중...</p></div></section>
     </aside>
   </main>
-  <footer class="footer">선택한 파일의 복사본만 작업합니다 · 원본 폴더에는 저장하지 않습니다 · 결과는 사용자 확인 후 사용하세요</footer>
-  <script type="module" src="/app.js"></script>
+  <footer class="footer">선택 파일의 복사본으로 검토합니다 · 보호된 폴더에는 쓰지 않습니다 · 기존 파일 교체 전 백업합니다</footer>
+  <script type="module" src="/workbench.js"></script>
 </body>
 </html>

@@ -3,8 +3,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunStore } from './src/store.mjs';
+import { ChatStore } from './src/chats.mjs';
 import { Engine } from './src/engine.mjs';
-import { inside, listSourceFiles, validateRequest } from './src/safety.mjs';
+import { inside, isReadOnlyWorkspace, listSourceFiles, validateRequest, validateWorkspaceRoot } from './src/safety.mjs';
+import { pickFolder } from './src/folder-picker.mjs';
+import { listProviderModels } from './src/models.mjs';
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(fs.readFileSync(path.join(projectRoot, 'config.json'), 'utf8'));
@@ -12,6 +15,7 @@ if (config.host !== '127.0.0.1') throw new Error('로컬 서버 주소는 127.0.
 if (!fs.existsSync(config.sourceRoot)) throw new Error('참고 폴더가 없습니다: config.json의 sourceRoot');
 if (!path.resolve(config.runsRoot).startsWith(path.resolve(projectRoot) + path.sep)) throw new Error('runsRoot는 프로그램 폴더 안이어야 합니다.');
 const store = new RunStore(config.runsRoot);
+const chats = new ChatStore(config.runsRoot, store);
 store.markInterrupted();
 const engine = new Engine(config, store);
 
@@ -65,17 +69,62 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/health') {
       return reply(res, 200, { name: 'Integrated AI Workbench', sourceRoot: config.sourceRoot,
         maxRounds: config.maxRounds, maxSelectedFiles: config.maxSelectedFiles,
+        modelOptions: config.modelOptions ?? {},
         providers: Object.fromEntries(Object.entries(config.providers).map(([name, executable]) => [name, fs.existsSync(executable)])) });
     }
+    if (req.method === 'GET' && pathname === '/api/models') {
+      const provider = url.searchParams.get('provider');
+      if (!['codex', 'claude', 'antigravity'].includes(provider)) throw new Error('AI 이름이 올바르지 않습니다.');
+      return reply(res, 200, { models: await listProviderModels(config, provider) });
+    }
     if (req.method === 'GET' && pathname === '/api/source-files') {
-      const type = url.searchParams.get('type');
-      const filter = type === 'presentation' ? new Set(['.pptx']) : new Set(['.docx', '.md', '.txt', '.sas', '.r', '.py']);
-      return reply(res, 200, { files: listSourceFiles(config.sourceRoot, 500, filter)
+      const chatId = url.searchParams.get('chat');
+      const root = chatId ? chats.read(chatId).workspaceRoot : config.sourceRoot;
+      return reply(res, 200, { files: listSourceFiles(root, 500)
         .filter(file => file.bytes <= config.maxFileBytes) });
+    }
+    if (req.method === 'POST' && pathname === '/api/pick-folder') {
+      const folder = await pickFolder();
+      return reply(res, 200, { folder });
+    }
+    if (req.method === 'GET' && pathname === '/api/chats') {
+      return reply(res, 200, { chats: chats.list().map(chat => ({ id: chat.id, title: chat.title,
+        workspaceRoot: chat.workspaceRoot, updatedAt: chat.updatedAt, turns: chat.turns.length })) });
+    }
+    if (req.method === 'POST' && pathname === '/api/chats') {
+      const body = await readJson(req);
+      const root = validateWorkspaceRoot(config, body.workspaceRoot);
+      return reply(res, 201, chats.create(root, isReadOnlyWorkspace(config, root)));
+    }
+    const chatMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages))?$/);
+    if (chatMatch) {
+      const id = chatMatch[1];
+      if (req.method === 'GET' && !chatMatch[2]) return reply(res, 200, chats.view(id));
+      if (req.method === 'POST' && chatMatch[2] === 'messages') {
+        const chat = chats.read(id);
+        const latest = chat.turns.at(-1);
+        if (latest && ['queued', 'running'].includes(store.read(latest.runId).status)) {
+          throw new Error('이 채팅의 이전 작업이 끝난 뒤 다음 요청을 보내세요.');
+        }
+        const request = validateRequest({ ...config, sourceRoot: chat.workspaceRoot }, await readJson(req));
+        if (!request.mock && [...engine.active.keys()].some(activeId => {
+          const other = store.read(activeId).request;
+          return !other.mock && other.workspaceRoot?.toLowerCase() === chat.workspaceRoot.toLowerCase();
+        })) {
+          throw new Error('같은 작업 폴더에서 실제 작업이 진행 중입니다. 완료 후 다음 요청을 보내세요.');
+        }
+        request.chatId = id;
+        request.history = chats.history(id);
+        const state = store.create(request);
+        chats.addTurn(id, state.id, request.goal);
+        engine.start(state.id);
+        return reply(res, 201, { id: state.id, chatId: id });
+      }
     }
     if (req.method === 'GET' && pathname === '/api/runs') {
       return reply(res, 200, { runs: store.list().map(state => ({ id: state.id, status: state.status,
-        stage: state.stage, createdAt: state.createdAt, goal: state.request.goal, workflow: state.request.workflow })) });
+        stage: state.stage, createdAt: state.createdAt, goal: state.request.goal,
+        workflow: state.request.workflow, chatId: state.request.chatId ?? null })) });
     }
     if (req.method === 'POST' && pathname === '/api/runs') {
       const request = validateRequest(config, await readJson(req));
@@ -105,7 +154,8 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (req.method === 'GET') {
-      const assets = { '/': 'index.html', '/app.js': 'app.js', '/style.css': 'style.css' };
+      const assets = { '/': 'index.html', '/app.js': 'app.js', '/workbench.js': 'workbench.js',
+        '/style.css': 'style.css', '/workbench.css': 'workbench.css' };
       const name = assets[pathname];
       if (name) return serveFile(res, path.join(projectRoot, 'app', name));
     }
@@ -118,7 +168,7 @@ const server = http.createServer(async (req, res) => {
 
 server.listen(config.port, config.host, () => {
   console.log(`Integrated AI Workbench: http://${config.host}:${config.port}`);
-  console.log('원본 폴더는 읽기만 합니다. 실제 AI 호출은 화면에서 별도 확인해야 시작됩니다.');
+  console.log('보호된 작업 폴더는 읽기 전용입니다. 실제 AI 호출은 화면에서 별도 확인해야 시작됩니다.');
 });
 
 function shutdown() {

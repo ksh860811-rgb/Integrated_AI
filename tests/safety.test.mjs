@@ -34,6 +34,12 @@ test('live work requires an explicit transfer acknowledgement', () => {
   assert.equal(validateRequest(config, { ...base, externalTransfer: true }).mock, false);
 });
 
+test('model names cannot be interpreted as extra CLI flags', () => {
+  const config = fixture();
+  assert.throws(() => validateRequest(config, { goal: '익명 예제 분석', workflow: 'review', mock: true,
+    models: { head: '--dangerously-skip-permissions' } }));
+});
+
 test('AI-generated outputs cannot escape the run or create executable files', () => {
   assert.throws(() => validateOutputFiles([{ path: '../outside.md', content: 'x' }]));
   assert.throws(() => validateOutputFiles([{ path: 'bad.exe', content: 'x' }]));

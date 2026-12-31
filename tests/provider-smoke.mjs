@@ -5,8 +5,8 @@ import { callProvider } from '../src/providers.mjs';
 
 const root = path.dirname(path.dirname(fileURLToPath(import.meta.url)));
 const provider = process.argv[2];
-if (process.argv[3] !== '--live' || !['codex', 'claude'].includes(provider)) {
-  console.error('사용법: node tests/provider-smoke.mjs claude --live');
+if (process.argv[3] !== '--live' || !['codex', 'claude', 'antigravity'].includes(provider)) {
+  console.error('사용법: node tests/provider-smoke.mjs antigravity --live');
   process.exit(2);
 }
 

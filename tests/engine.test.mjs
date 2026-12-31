@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RunStore } from '../src/store.mjs';
-import { Engine } from '../src/engine.mjs';
+import { Engine, inferOutputType } from '../src/engine.mjs';
 import { validateRequest } from '../src/safety.mjs';
 import { extractDocument } from '../src/office.mjs';
 
@@ -72,4 +72,10 @@ test('document mode creates a readable Word result in the run folder', async () 
   assert.ok(fs.statSync(result).size > 0);
   const content = await extractDocument(result, path.join(store.directory(state.id), 'steps'));
   assert.ok(content.paragraphs.some(paragraph => paragraph.includes('모의 작업 결과')));
+});
+
+test('automatic output inference recognizes the staged mock PPT and Word requests', () => {
+  assert.equal(inferOutputType('슬라이드 문구 수정', [{ staged: 'D:\\runs\\input\\mock.pptx' }]), 'presentation');
+  assert.equal(inferOutputType('Word 문서 작성', []), 'document');
+  assert.equal(inferOutputType('SAS 결과 검토', []), 'text');
 });

@@ -22,8 +22,8 @@ function stopTree(child) {
   }
 }
 
-export async function callProvider({ config, provider, prompt, runDirectory, key, signal, onProgress }) {
-  if (!['codex', 'claude'].includes(provider)) throw new Error('알 수 없는 AI입니다.');
+export async function callProvider({ config, provider, model = '', prompt, runDirectory, key, signal, onProgress }) {
+  if (!['codex', 'claude', 'antigravity'].includes(provider)) throw new Error('알 수 없는 AI입니다.');
   const executable = config.providers?.[provider];
   if (!executable || !fs.existsSync(executable)) throw new Error(`${provider} CLI 경로를 확인하세요: config.json`);
   if (provider === 'claude' && process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
@@ -42,12 +42,19 @@ export async function callProvider({ config, provider, prompt, runDirectory, key
   if (provider === 'codex') {
     file = executable;
     args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--cd', runDirectory, '--output-last-message', answerPath, '-'];
+    if (model) args.splice(1, 0, '--model', model);
+  } else if (provider === 'antigravity') {
+    file = executable;
+    args = ['--input-format', 'stream-json', '--output-format', 'stream-json', '--mode=plan',
+      '--print-timeout', `${config.cliTimeoutMinutes}m`];
+    if (model) args.push('--model', model);
   } else if (process.platform === 'win32' && /\.cmd$/i.test(executable)) {
     file = process.env.ComSpec || 'cmd.exe';
     args = ['/d', '/s', '/c', `"${executable}" -p "Respond to the supplied request only. Do not modify files or use tools." --output-format text --permission-mode plan --permission-prompts none --tools "" --no-session-persistence`];
   } else {
     file = executable;
     args = ['-p', 'Respond to the supplied request only. Do not modify files or use tools.', '--output-format', 'text', '--permission-mode', 'plan', '--permission-prompts', 'none', '--tools', '', '--no-session-persistence'];
+    if (model) args.push('--model', model);
   }
 
   const child = spawn(file, args, { cwd: runDirectory, env: cleanEnvironment(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
@@ -56,16 +63,29 @@ export async function callProvider({ config, provider, prompt, runDirectory, key
   let stdoutBytes = 0;
   let stderrBytes = 0;
   let stdoutTruncated = false;
+  let agyResult = null;
+  let agyBuffer = '';
   const maxLogBytes = 2_000_000;
   child.stdout.on('data', chunk => {
     const remaining = Math.max(0, maxLogBytes - stdoutBytes);
     stdoutBytes += chunk.length;
     if (chunk.length > remaining) stdoutTruncated = true;
     if (remaining) fs.writeSync(out, chunk.subarray(0, remaining));
+    if (provider === 'antigravity') {
+      agyBuffer += chunk.toString('utf8');
+      if (agyBuffer.length > maxLogBytes) agyBuffer = agyBuffer.slice(-maxLogBytes);
+      const lines = agyBuffer.split('\n');
+      agyBuffer = lines.pop();
+      for (const line of lines) {
+        try { const event = JSON.parse(line); if (event.event === 'result') agyResult = event.result; }
+        catch { /* diagnostics remain available in the stdout log */ }
+      }
+    }
   });
   child.stderr.on('data', chunk => { stderrBytes += chunk.length; if (stderrBytes <= maxLogBytes) fs.writeSync(err, chunk); });
   child.stdin.on('error', () => {});
-  child.stdin.end(prompt);
+  child.stdin.end(provider === 'antigravity'
+    ? `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n` : prompt);
 
   const timeoutMs = config.cliTimeoutMinutes * 60_000;
   let timedOut = false;
@@ -80,9 +100,18 @@ export async function callProvider({ config, provider, prompt, runDirectory, key
     });
     if (signal?.aborted) throw new Error('사용자가 실행을 중단했습니다.');
     if (timedOut) throw new Error(`${provider} 응답 시간 초과 (${config.cliTimeoutMinutes}분)`);
+    if (provider === 'antigravity' && agyBuffer.trim()) {
+      try { const event = JSON.parse(agyBuffer); if (event.event === 'result') agyResult = event.result; }
+      catch { /* the stdout log records malformed output */ }
+    }
     if (code !== 0) throw new Error(`${provider} CLI 종료 코드 ${code}. 로그: ${stderrPath}`);
+    if (provider === 'antigravity' && agyResult?.status !== 'SUCCESS') {
+      throw new Error(`Antigravity 응답 실패: ${String(agyResult?.error ?? agyResult?.status ?? '결과 없음').slice(0, 300)}. 로그: ${stderrPath}`);
+    }
     if (stdoutTruncated && !fs.existsSync(answerPath)) throw new Error(`${provider} 응답이 로그 크기 제한을 초과했습니다.`);
-    const answer = fs.existsSync(answerPath)
+    const answer = provider === 'antigravity'
+      ? (agyResult.structured_output ? JSON.stringify(agyResult.structured_output) : String(agyResult.response ?? '').trim())
+      : fs.existsSync(answerPath)
       ? fs.readFileSync(answerPath, 'utf8').trim()
       : fs.readFileSync(stdoutPath, 'utf8').trim();
     if (!answer) throw new Error(`${provider} 응답이 비어 있습니다. 로그: ${stderrPath}`);

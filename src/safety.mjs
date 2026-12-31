@@ -5,7 +5,30 @@ export const INPUT_EXTENSIONS = new Set(['.pptx', '.docx', '.md', '.txt', '.sas'
 export const OUTPUT_EXTENSIONS = new Set(['.md', '.txt', '.sas', '.r', '.py', '.js', '.mjs', '.json', '.csv', '.html', '.css']);
 const BLOCKED_SEGMENTS = new Set(['.git', '.env', 'node_modules', '.codex', '.claude', '.aws']);
 const WORKFLOWS = new Set(['review', 'collaborate', 'split']);
-const PROVIDERS = new Set(['codex', 'claude']);
+const PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
+
+export function validateWorkspaceRoot(config, value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value.trim())) throw new Error('작업 폴더의 절대 경로를 입력하세요.');
+  const full = path.resolve(value.trim());
+  if (full === path.parse(full).root) throw new Error('드라이브 전체를 작업 폴더로 지정할 수 없습니다.');
+  const stat = fs.lstatSync(full);
+  if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('실제 폴더만 작업 폴더로 지정할 수 있습니다.');
+  const real = fs.realpathSync(full);
+  const runsRoot = path.resolve(config.runsRoot);
+  if (real.toLowerCase() === runsRoot.toLowerCase() || inside(runsRoot, real)) {
+    throw new Error('프로그램 결과 폴더는 작업 폴더로 지정할 수 없습니다.');
+  }
+  return real;
+}
+
+export function isReadOnlyWorkspace(config, value) {
+  const folder = path.resolve(value);
+  const protectedRoots = config.readOnlyRoots ?? [config.sourceRoot];
+  return protectedRoots.some(root => {
+    const protectedRoot = path.resolve(root);
+    return folder.toLowerCase() === protectedRoot.toLowerCase() || inside(protectedRoot, folder);
+  });
+}
 
 export function inside(root, candidate) {
   const relative = path.relative(root, candidate);
@@ -71,28 +94,34 @@ export function validateRequest(config, body) {
   if (goal.length < 5 || goal.length > 4000) throw new Error('목표는 5~4000자로 입력하세요.');
   const workflow = body.workflow ?? 'review';
   if (!WORKFLOWS.has(workflow)) throw new Error('알 수 없는 작업 방식입니다.');
-  const roles = {
-    head: body.roles?.head ?? 'codex',
-    builder: body.roles?.builder ?? 'codex',
-    reviewer: body.roles?.reviewer ?? 'claude'
-  };
+  const roleKeys = workflow === 'review' ? ['head', 'builder', 'reviewer'] : ['head', 'workerA', 'workerB'];
+  const defaults = { head: 'codex', builder: 'codex', reviewer: 'claude', workerA: 'claude', workerB: 'antigravity' };
+  const roles = Object.fromEntries(roleKeys.map(key => [key, body.roles?.[key] ?? defaults[key]]));
   if (Object.values(roles).some(value => !PROVIDERS.has(value))) throw new Error('AI 역할 배정이 올바르지 않습니다.');
+  const models = Object.fromEntries(roleKeys.map(key => [key, String(body.models?.[key] ?? '').trim()]));
+  if (Object.values(models).some(value => value.length > 120 || (value && !/^[A-Za-z0-9][A-Za-z0-9._:/-]*$/.test(value)))) {
+    throw new Error('모델 이름이 올바르지 않습니다.');
+  }
   const rounds = Number(body.rounds ?? config.maxRounds);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > config.maxRounds) throw new Error(`왕복 횟수는 1~${config.maxRounds}회입니다.`);
   const mock = body.mock !== false;
   const externalTransfer = body.externalTransfer === true;
   if (!mock && !externalTransfer) throw new Error('실제 AI 호출 전 외부 전송 확인이 필요합니다.');
-  const taskType = body.taskType ?? 'text';
-  if (!['text', 'document', 'presentation'].includes(taskType)) throw new Error('작업 종류가 올바르지 않습니다.');
+  const taskType = body.taskType ?? 'auto';
+  if (!['auto', 'text', 'document', 'presentation'].includes(taskType)) throw new Error('작업 종류가 올바르지 않습니다.');
   const inputs = resolveInputs(config, body.selectedFiles ?? []);
   if (taskType === 'presentation' && inputs.some(x => !x.relative.toLowerCase().endsWith('.pptx'))) {
     throw new Error('PPT 작업에는 .pptx만 선택하세요.');
   }
   if (taskType === 'presentation' && inputs.length > 1) throw new Error('PPT 작업은 한 파일씩 처리합니다.');
-  if (taskType !== 'presentation' && inputs.some(x => x.relative.toLowerCase().endsWith('.pptx'))) {
+  if (taskType !== 'auto' && taskType !== 'presentation' && inputs.some(x => x.relative.toLowerCase().endsWith('.pptx'))) {
     throw new Error('PPT 파일은 PPT 작업에서만 선택하세요.');
   }
-  return { goal, workflow, roles, rounds, mock, externalTransfer, taskType, inputs };
+  if (inputs.some(x => x.relative.toLowerCase().endsWith('.pptx')) && inputs.length > 1) {
+    throw new Error('PPT 파일은 한 번에 하나만 선택하세요.');
+  }
+  return { goal, workflow, roles, models, rounds, mock, externalTransfer, taskType,
+    workspaceRoot: config.sourceRoot, inputs };
 }
 
 export function validateOutputFiles(files) {
