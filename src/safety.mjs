@@ -84,6 +84,39 @@ export function listSourceFiles(sourceRoot, maxItems = 500, extensionFilter = nu
   return result.sort((a, b) => a.path.localeCompare(b.path, 'ko'));
 }
 
+// Bounded, read-only inventory of candidate workspace files for HEAD's
+// automatic file-selection step: filenames and sizes only, never content.
+// Reuses listSourceFiles' existing extension/hidden/symlink/depth rules and
+// additionally drops anything the app's own runs folder would produce, in
+// case a workspace root happens to contain it.
+export function buildWorkspaceInventory(config, workspaceRoot, maxItems = 500) {
+  const runsRoot = config.runsRoot ? path.resolve(config.runsRoot) : null;
+  return listSourceFiles(workspaceRoot, maxItems)
+    .filter(file => file.bytes <= config.maxFileBytes)
+    .filter(file => !runsRoot || !inside(runsRoot, path.resolve(workspaceRoot, file.path)));
+}
+
+// Validates HEAD's (or the mock's) {selectedFiles} answer to the automatic
+// file-selection step against the exact inventory shown to it: every path
+// must be a verbatim inventory entry (no path the model invented), within
+// the configured count limit, with no duplicates and at most one PPTX.
+export function validateSelectedFileNames(selectedFiles, inventory, maxSelectedFiles) {
+  if (!Array.isArray(selectedFiles)) throw new Error('HEAD 파일 선택 응답 형식이 올바르지 않습니다.');
+  if (selectedFiles.length > maxSelectedFiles) throw new Error(`선택 파일은 최대 ${maxSelectedFiles}개입니다.`);
+  const known = new Set(inventory.map(item => item.path));
+  const seen = new Set();
+  const files = selectedFiles.map(value => {
+    const relative = String(value);
+    if (!known.has(relative)) throw new Error('목록에 없는 파일을 선택했습니다.');
+    const key = relative.toLowerCase();
+    if (seen.has(key)) throw new Error('중복된 파일입니다.');
+    seen.add(key);
+    return relative;
+  });
+  if (files.some(file => /\.pptx$/i.test(file)) && files.length > 1) throw new Error('PPT 파일은 한 번에 하나만 선택할 수 있습니다.');
+  return files;
+}
+
 export function resolveInputs(config, selectedFiles) {
   if (!Array.isArray(selectedFiles) || selectedFiles.length > config.maxSelectedFiles) {
     throw new Error(`선택 파일은 최대 ${config.maxSelectedFiles}개입니다.`);
@@ -209,7 +242,15 @@ export function validateRequest(config, body) {
   if (!mock && !externalTransfer) throw new Error('실제 AI 호출 전 외부 전송 확인이 필요합니다.');
   const taskType = body.taskType ?? 'auto';
   if (!['auto', 'text', 'document', 'presentation'].includes(taskType)) throw new Error('작업 종류가 올바르지 않습니다.');
-  const inputs = resolveInputs(config, body.selectedFiles ?? []);
+  // selectedFiles is optional: when the caller omits it entirely, HEAD picks
+  // workspace files automatically at run time (see Engine#autoSelectFiles).
+  // Callers (including existing tests) that pass selectedFiles explicitly,
+  // even an empty array, keep the prior manual-selection behavior untouched.
+  if (body.selectedFiles !== undefined && !Array.isArray(body.selectedFiles)) {
+    throw new Error('선택 파일 형식이 올바르지 않습니다.');
+  }
+  const autoSelectFiles = body.selectedFiles === undefined;
+  const inputs = autoSelectFiles ? [] : resolveInputs(config, body.selectedFiles);
   if (taskType === 'presentation' && inputs.some(x => !x.relative.toLowerCase().endsWith('.pptx'))) {
     throw new Error('PPT 작업에는 .pptx만 선택하세요.');
   }
@@ -221,7 +262,7 @@ export function validateRequest(config, body) {
     throw new Error('PPT 파일은 한 번에 하나만 선택하세요.');
   }
   return { goal, workflow, roles, models, efforts, pins, rounds, mock, externalTransfer, taskType,
-    workspaceRoot: config.sourceRoot, inputs };
+    workspaceRoot: config.sourceRoot, inputs, autoSelectFiles };
 }
 
 export function validateOutputFiles(files) {

@@ -54,9 +54,8 @@
         <label>최대 검토 왕복 <span id="round-value">5회</span>
           <input id="rounds" type="range" min="1" max="5" value="5">
         </label>
-        <div class="section-title">참고 파일 <span class="muted">현재 작업 폴더에서 선택한 파일만 사용</span></div>
-        <input id="file-search" type="search" placeholder="파일명 검색" aria-label="참고 파일 검색">
-        <div id="file-list" class="file-list"><span class="muted">파일 목록을 읽는 중...</span></div>
+        <div class="section-title">참고 파일 <span class="muted">HEAD가 작업 폴더에서 자동 선택</span></div>
+        <p class="muted auto-file-note">파일을 직접 고를 필요가 없습니다. 실행 시 HEAD가 현재 작업 폴더의 파일 목록(이름·크기만)을 보고 목표에 필요한 파일만 선택합니다. 관련 파일이 없으면 선택하지 않습니다. 선택된 파일은 진행 기록과 아래 표시줄에 나타납니다.</p>
         <label class="checkline"><input id="mock" type="checkbox" checked><span><strong>모의 실행</strong><small>실제 AI 서비스를 호출하지 않습니다.</small></span></label>
         <label class="checkline transfer" id="transfer-line"><input id="transfer" type="checkbox"><span><strong>외부 AI 전송 확인</strong><small>목표, 이전 채팅 요약, 선택 파일의 추출 텍스트가 각 서비스로 전달될 수 있습니다.</small></span></label>
         <div class="actions"><button id="start" class="primary" type="submit">▶ 실행 시작</button></div>
@@ -74,6 +73,7 @@
         <div class="stage-footer"><span id="stage-line">실행할 작업을 선택하세요.</span><span id="elapsed">00:00</span></div>
       </div>
       <div class="run-controls"><button id="stop" disabled>■ 작업 중단</button><button id="resume" disabled>↻ 이어서 실행</button><span id="run-id" class="muted"></span></div>
+      <p id="selected-files-line" class="muted selected-files-line"></p>
       <div class="metrics"><div><small>현재 단계</small><strong id="metric-stage">대기</strong></div><div><small>왕복</small><strong id="metric-round">0 / 5</strong></div><div><small>마지막 활동</small><strong id="metric-update">—</strong></div></div>
     </section>
 

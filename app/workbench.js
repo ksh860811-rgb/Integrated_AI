@@ -8,9 +8,6 @@ const names = { codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity' };
 let currentChat = null;
 let currentRunId = null;
 let currentState = null;
-let sourceFiles = [];
-let selectedPaths = new Set();
-let maxSelectedFiles = 3;
 let maxConcurrentRuns = 2;
 let providers = null; // null = availability unknown (health not yet reachable)
 let effortOptions = {};
@@ -249,41 +246,6 @@ function renderNodes(state) {
   }
 }
 
-function renderFileList() {
-  const list = byId('file-list');
-  const search = byId('file-search').value.toLowerCase();
-  list.replaceChildren();
-  const visible = sourceFiles.filter(item => item.path.toLowerCase().includes(search)).slice(0, 150);
-  if (!visible.length) { list.textContent = '선택 가능한 파일이 없습니다.'; return; }
-  for (const item of visible) {
-    const label = document.createElement('label'); label.className = 'file-item';
-    const box = document.createElement('input'); box.type = 'checkbox'; box.value = item.path;
-    box.checked = selectedPaths.has(item.path);
-    box.addEventListener('change', () => {
-      if (box.checked) selectedPaths.add(item.path); else selectedPaths.delete(item.path);
-      if (selectedPaths.size > maxSelectedFiles ||
-          ([...selectedPaths].some(name => /\.pptx$/i.test(name)) && selectedPaths.size > 1)) {
-        box.checked = false; selectedPaths.delete(item.path);
-        message(`선택 파일은 최대 ${maxSelectedFiles}개이며 PPT는 한 번에 한 파일만 선택할 수 있습니다.`);
-      } else message(`${selectedPaths.size}개 파일 선택됨`, true);
-    });
-    const name = document.createElement('span'); name.textContent = item.path;
-    const size = document.createElement('small'); size.textContent = `${Math.ceil(item.bytes / 1024)} KB`;
-    name.append(size); label.append(box, name); list.append(label);
-  }
-}
-
-async function loadFiles() {
-  selectedPaths = new Set();
-  byId('file-list').textContent = currentChat ? '파일을 읽는 중...' : '채팅을 선택하면 파일을 볼 수 있습니다.';
-  if (!currentChat) return;
-  try {
-    const data = await request(`/api/source-files?chat=${encodeURIComponent(currentChat.id)}`);
-    sourceFiles = data.files;
-    renderFileList();
-  } catch (error) { byId('file-list').textContent = error.message; }
-}
-
 function renderConversation(chat) {
   const root = byId('conversation'); root.replaceChildren();
   if (!chat.turns.length) { root.textContent = '이 채팅의 첫 요청을 입력하세요.'; return; }
@@ -389,7 +351,6 @@ async function selectChat(id) {
     currentState = null;
     byId('current-chat-label').textContent = `${chat.title} · ${chat.workspaceRoot}${chat.readOnly ? ' · 읽기 전용' : ' · 결과 반영'}`;
     renderConversation(chat);
-    await loadFiles();
     if (currentRunId) {
       await poll();
       if (currentState) {
@@ -401,7 +362,7 @@ async function selectChat(id) {
         byId('rounds').value = currentState.request.rounds;
         byId('round-value').textContent = `${currentState.request.rounds}회`;
       }
-    } else { resetComposer(); renderNodes(null); byId('start').disabled = false; }
+    } else { resetComposer(); renderNodes(null); byId('start').disabled = false; byId('selected-files-line').textContent = ''; }
     renderWorkflowExplain();
     await loadProjects();
   } catch (error) { message(error.message); }
@@ -457,6 +418,9 @@ function renderState(state) {
   byId('stop').disabled = !['running', 'queued'].includes(state.status);
   byId('resume').disabled = !['failed', 'stopped', 'interrupted'].includes(state.status);
   byId('start').disabled = ['queued', 'running'].includes(state.status);
+  const selectedLine = byId('selected-files-line');
+  selectedLine.textContent = !state.selectedFiles ? ''
+    : state.selectedFiles.length ? `HEAD가 선택한 파일: ${state.selectedFiles.join(', ')}` : 'HEAD가 선택한 파일: 없음 (관련 파일 없음)';
   renderNodes(state); renderEvents(state.events); renderOutputs(state); renderWorkflowExplain();
 }
 
@@ -498,7 +462,7 @@ form.addEventListener('submit', async event => {
   }
   try {
     const body = { goal: byId('goal').value, workflow: byId('workflow').value, pins: buildPins(),
-      rounds: Number(byId('rounds').value), selectedFiles: [...selectedPaths],
+      rounds: Number(byId('rounds').value),
       mock: byId('mock').checked, externalTransfer: byId('transfer').checked };
     const result = await request(`/api/chats/${currentChat.id}/messages`, { method: 'POST', body: JSON.stringify(body) });
     currentRunId = result.id;
@@ -506,7 +470,7 @@ form.addEventListener('submit', async event => {
     byId('transfer').checked = false;
     await selectChat(currentChat.id);
     selectTab('events');
-    const started = body.mock ? '모의 실행을 시작했습니다.' : '선택 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.';
+    const started = body.mock ? '모의 실행을 시작했습니다.' : 'HEAD가 선택한 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.';
     const queued = '같은 프로젝트나 동시 실행 한도 때문에 대기열에 추가되었습니다. 순서대로 자동 실행됩니다.';
     message(result.status === 'queued' ? queued : started, true);
   } catch (error) { message(error.message); }
@@ -520,7 +484,6 @@ byId('resume').addEventListener('click', async () => {
   try { await request(`/api/runs/${currentRunId}/resume`, { method: 'POST' }); await poll(); }
   catch (error) { message(error.message); }
 });
-byId('file-search').addEventListener('input', renderFileList);
 byId('workflow').addEventListener('change', () => {
   updateWorkflowRoleAvailability();
   renderWorkflowExplain();
@@ -536,7 +499,6 @@ for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click
 async function refreshHealth(firstLoad = false) {
   try {
     const health = await request('/api/health');
-    maxSelectedFiles = health.maxSelectedFiles;
     maxConcurrentRuns = health.maxConcurrentRuns ?? 2;
     providers = health.providers;
     effortOptions = health.effortOptions ?? {};
@@ -576,7 +538,6 @@ async function initialize() {
     await loadLegacyRuns();
     const chats = await request('/api/chats');
     if (chats.chats.length) await selectChat(chats.chats[0].id);
-    else await loadFiles();
   } catch (error) { message(error.message); }
   if (!connected) message('서버에 연결하지 못했습니다. 연결이 복구되면 자동으로 갱신됩니다.');
 }

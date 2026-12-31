@@ -36,6 +36,29 @@ export class RunStore {
     return this.read(id);
   }
 
+  // Copies HEAD-selected files (or none) into the run's input folder and
+  // records them on request.inputs, exactly like create() does for
+  // explicitly selected files. Idempotent: once request.filesStaged is set,
+  // repeated calls (e.g. after a resumed/interrupted run re-runs the same
+  // checkpointed selection) are no-ops, so the originals and the run folder
+  // are never touched twice.
+  stageInputs(id, items) {
+    const state = this.read(id);
+    if (state.request.filesStaged) return state;
+    const dir = path.join(this.directory(id), 'input');
+    const existingCount = state.request.inputs.length;
+    const inputFiles = items.map((item, index) => {
+      const name = `input${String(existingCount + index + 1).padStart(2, '0')}${path.extname(item.full).toLowerCase()}`;
+      const staged = path.join(dir, name);
+      fs.copyFileSync(item.full, staged);
+      return { originalRelative: item.relative, staged, bytes: item.bytes };
+    });
+    state.request.inputs = [...state.request.inputs, ...inputFiles];
+    state.request.filesStaged = true;
+    this.write(state);
+    return this.read(id);
+  }
+
   write(state) {
     state.updatedAt = new Date().toISOString();
     const file = path.join(this.directory(state.id), 'state.json');
