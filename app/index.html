@@ -56,8 +56,15 @@
         </label>
         <div class="section-title">참고 파일 <span class="muted">HEAD가 작업 폴더에서 자동 선택</span></div>
         <p class="muted auto-file-note">파일을 직접 고를 필요가 없습니다. 실행 시 HEAD가 현재 작업 폴더의 파일 목록(이름·크기만)을 보고 목표에 필요한 파일만 선택합니다. 관련 파일이 없으면 선택하지 않습니다. 선택된 파일은 진행 기록과 아래 표시줄에 나타납니다.</p>
+        <div class="section-title">첨부 파일 <span class="muted">최대 5개 · 스크린샷은 HEAD(Codex)만 분석</span></div>
+        <div class="attachments-row">
+          <button id="attach-files" class="secondary" type="button">＋ 파일/이미지 첨부</button>
+          <input id="attachment-input" type="file" multiple accept=".png,.jpg,.jpeg,.webp,.pptx,.docx,.md,.txt,.sas,.r,.py" hidden>
+        </div>
+        <p class="muted auto-file-note">스크린샷은 이 채팅에 붙여넣기(Ctrl+V)하거나 끌어다 놓을 수 있습니다. 문서(.pptx/.docx/.md/.txt/.sas/.r/.py)도 함께 첨부할 수 있습니다. 이미지는 Codex가 HEAD일 때만 직접 분석하며, 다른 AI가 HEAD로 고정된 경우 이미지 첨부 실행은 시작 전에 거부됩니다.</p>
+        <div id="attachment-chips" class="attachment-chips"></div>
         <label class="checkline"><input id="mock" type="checkbox" checked><span><strong>모의 실행</strong><small>실제 AI 서비스를 호출하지 않습니다.</small></span></label>
-        <label class="checkline transfer" id="transfer-line"><input id="transfer" type="checkbox"><span><strong>외부 AI 전송 확인</strong><small>목표, 이전 채팅 요약, 선택 파일의 추출 텍스트가 각 서비스로 전달될 수 있습니다.</small></span></label>
+        <label class="checkline transfer" id="transfer-line"><input id="transfer" type="checkbox"><span><strong>외부 AI 전송 확인</strong><small>목표, 이전 채팅 요약, 선택 파일의 추출 텍스트, 그리고 첨부한 파일·이미지의 내용이 각 서비스로 전달될 수 있습니다.</small></span></label>
         <div class="actions"><button id="start" class="primary" type="submit">▶ 실행 시작</button></div>
       </form>
       <p id="form-message" class="message" role="status"></p>

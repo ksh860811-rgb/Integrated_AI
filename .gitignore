@@ -1,4 +1,5 @@
 runs/
+**/_attachments/
 *.log
 node_modules/
 .desktop-profile*/

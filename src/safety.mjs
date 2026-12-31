@@ -100,6 +100,16 @@ export function buildWorkspaceInventory(config, workspaceRoot, maxItems = 500) {
 // file-selection step against the exact inventory shown to it: every path
 // must be a verbatim inventory entry (no path the model invented), within
 // the configured count limit, with no duplicates and at most one PPTX.
+
+// A PPTX input must always stand alone: never alongside another PPTX, and
+// never alongside any other document, regardless of whether each item came
+// from a manual selection, an upload, or HEAD's automatic workspace pick.
+export function enforceSolePresentation(items) {
+  const pptxCount = items.filter(item => /\.pptx$/i.test(item.relative)).length;
+  if (pptxCount > 1) throw new Error('PPT 파일은 한 번에 하나만 선택할 수 있습니다.');
+  if (pptxCount === 1 && items.length > 1) throw new Error('PPT 파일은 다른 파일과 함께 선택할 수 없습니다.');
+}
+
 export function validateSelectedFileNames(selectedFiles, inventory, maxSelectedFiles) {
   if (!Array.isArray(selectedFiles)) throw new Error('HEAD 파일 선택 응답 형식이 올바르지 않습니다.');
   if (selectedFiles.length > maxSelectedFiles) throw new Error(`선택 파일은 최대 ${maxSelectedFiles}개입니다.`);
@@ -189,7 +199,7 @@ function readPin(body, key) {
   return result;
 }
 
-export function validateRequest(config, body) {
+export function validateRequest(config, body, attachments = { documents: [], images: [] }) {
   if (!body || typeof body !== 'object') throw new Error('요청 형식이 올바르지 않습니다.');
   const goal = String(body.goal ?? '').trim();
   if (goal.length < 5 || goal.length > 4000) throw new Error('목표는 5~4000자로 입력하세요.');
@@ -217,6 +227,9 @@ export function validateRequest(config, body) {
   }
 
   const mock = body.mock !== false;
+  if (!mock && (attachments.images ?? []).length && pins.head?.provider && pins.head.provider !== 'codex') {
+    throw new Error('이미지가 첨부된 요청은 HEAD가 Codex일 때만 처리할 수 있습니다. Codex 이외의 CLI는 화면 이미지를 분석하지 못합니다.');
+  }
   if (!mock) {
     for (const key of Object.keys(pins)) {
       if (pins[key].provider) checkProviderAvailability(config, pins[key].provider, key);
@@ -250,7 +263,9 @@ export function validateRequest(config, body) {
     throw new Error('선택 파일 형식이 올바르지 않습니다.');
   }
   const autoSelectFiles = body.selectedFiles === undefined;
-  const inputs = autoSelectFiles ? [] : resolveInputs(config, body.selectedFiles);
+  const selectedInputs = autoSelectFiles ? [] : resolveInputs(config, body.selectedFiles);
+  const attachmentDocs = (attachments.documents ?? []).map(doc => ({ relative: doc.name, full: doc.full, bytes: doc.bytes }));
+  const inputs = [...selectedInputs, ...attachmentDocs];
   if (taskType === 'presentation' && inputs.some(x => !x.relative.toLowerCase().endsWith('.pptx'))) {
     throw new Error('PPT 작업에는 .pptx만 선택하세요.');
   }
@@ -258,11 +273,10 @@ export function validateRequest(config, body) {
   if (taskType !== 'auto' && taskType !== 'presentation' && inputs.some(x => x.relative.toLowerCase().endsWith('.pptx'))) {
     throw new Error('PPT 파일은 PPT 작업에서만 선택하세요.');
   }
-  if (inputs.some(x => x.relative.toLowerCase().endsWith('.pptx')) && inputs.length > 1) {
-    throw new Error('PPT 파일은 한 번에 하나만 선택하세요.');
-  }
+  enforceSolePresentation(inputs);
+  const images = (attachments.images ?? []).map(image => ({ originalName: image.name, full: image.full, bytes: image.bytes }));
   return { goal, workflow, roles, models, efforts, pins, rounds, mock, externalTransfer, taskType,
-    workspaceRoot: config.sourceRoot, inputs, autoSelectFiles };
+    workspaceRoot: config.sourceRoot, inputs, autoSelectFiles, images };
 }
 
 export function validateOutputFiles(files) {

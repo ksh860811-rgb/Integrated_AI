@@ -13,6 +13,10 @@ let providers = null; // null = availability unknown (health not yet reachable)
 let effortOptions = {};
 let wasConnected = null; // null = no health check yet, used to detect reconnects
 const lastPinModelProvider = {}; // role key -> provider the model list was last fetched for
+let pendingAttachments = [];
+let maxAttachments = 5;
+const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
+const DOCUMENT_EXTENSIONS = ['.pptx', '.docx', '.md', '.txt', '.sas', '.r', '.py'];
 
 async function request(url, options = {}) {
   const response = await fetch(url, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) } });
@@ -31,6 +35,44 @@ function projectMessage(text, good = false) {
   const node = byId('project-message');
   node.textContent = text;
   node.style.color = good ? '#8ce3cd' : '#ffae82';
+}
+
+// --- Attachments ------------------------------------------------------------
+
+function renderAttachments() {
+  const root = byId('attachment-chips'); root.replaceChildren();
+  for (const item of pendingAttachments) {
+    const chip = document.createElement('span'); chip.className = 'attachment-chip';
+    const label = document.createElement('span'); label.textContent = `${item.kind === 'image' ? '[이미지]' : '[문서]'} ${item.name}`;
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '×';
+    remove.addEventListener('click', async () => {
+      try { await request(`/api/chats/${currentChat.id}/attachments/${item.id}`, { method: 'DELETE' }); await loadAttachments(); }
+      catch (error) { message(error.message); }
+    });
+    chip.append(label, remove); root.append(chip);
+  }
+}
+
+async function loadAttachments() {
+  if (!currentChat) { pendingAttachments = []; renderAttachments(); return; }
+  try { pendingAttachments = (await request(`/api/chats/${currentChat.id}/attachments`)).attachments; }
+  catch { pendingAttachments = []; }
+  renderAttachments();
+}
+
+async function uploadAttachment(file) {
+  if (!currentChat) { message('첨부하려면 먼저 채팅을 선택하세요.'); return; }
+  const ext = `.${(file.name.split('.').pop() || '').toLowerCase()}`;
+  if (![...IMAGE_EXTENSIONS, ...DOCUMENT_EXTENSIONS].includes(ext)) { message(`지원하지 않는 첨부 형식입니다: ${ext}`); return; }
+  if (pendingAttachments.length >= maxAttachments) { message(`첨부는 최대 ${maxAttachments}개입니다.`); return; }
+  try {
+    const response = await fetch(`/api/chats/${currentChat.id}/attachments?name=${encodeURIComponent(file.name)}`,
+      { method: 'POST', headers: { 'Content-Type': 'application/octet-stream' }, body: file });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.error ?? `HTTP ${response.status}`);
+    await loadAttachments();
+    message(`${file.name} 첨부되었습니다.`, true);
+  } catch (error) { message(error.message); }
 }
 
 const statusLabels = { queued: '대기', running: '작업 중', completed: '완료', failed: '오류',
@@ -351,6 +393,7 @@ async function selectChat(id) {
     currentState = null;
     byId('current-chat-label').textContent = `${chat.title} · ${chat.workspaceRoot}${chat.readOnly ? ' · 읽기 전용' : ' · 결과 반영'}`;
     renderConversation(chat);
+    await loadAttachments();
     if (currentRunId) {
       await poll();
       if (currentState) {
@@ -462,12 +505,13 @@ form.addEventListener('submit', async event => {
   }
   try {
     const body = { goal: byId('goal').value, workflow: byId('workflow').value, pins: buildPins(),
-      rounds: Number(byId('rounds').value),
+      rounds: Number(byId('rounds').value), attachmentIds: pendingAttachments.map(item => item.id),
       mock: byId('mock').checked, externalTransfer: byId('transfer').checked };
     const result = await request(`/api/chats/${currentChat.id}/messages`, { method: 'POST', body: JSON.stringify(body) });
     currentRunId = result.id;
     byId('goal').value = '';
     byId('transfer').checked = false;
+    pendingAttachments = []; renderAttachments();
     await selectChat(currentChat.id);
     selectTab('events');
     const started = body.mock ? '모의 실행을 시작했습니다.' : 'HEAD가 선택한 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.';
@@ -496,10 +540,35 @@ byId('mock').addEventListener('change', () => {
 });
 for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => selectTab(tab.dataset.tab));
 
+byId('attach-files').addEventListener('click', () => byId('attachment-input').click());
+byId('attachment-input').addEventListener('change', async event => {
+  for (const file of [...event.target.files]) await uploadAttachment(file);
+  event.target.value = '';
+});
+byId('goal').addEventListener('paste', async event => {
+  const items = [...(event.clipboardData?.items ?? [])].filter(item => item.kind === 'file' && item.type.startsWith('image/'));
+  if (!items.length) return;
+  event.preventDefault();
+  for (const item of items) {
+    const file = item.getAsFile();
+    if (file) await uploadAttachment(file);
+  }
+});
+for (const dragEvent of ['dragenter', 'dragover']) {
+  byId('goal').addEventListener(dragEvent, event => { event.preventDefault(); byId('goal').classList.add('drag-active'); });
+}
+for (const dragEvent of ['dragleave', 'drop']) {
+  byId('goal').addEventListener(dragEvent, event => { event.preventDefault(); byId('goal').classList.remove('drag-active'); });
+}
+byId('goal').addEventListener('drop', async event => {
+  for (const file of [...(event.dataTransfer?.files ?? [])]) await uploadAttachment(file);
+});
+
 async function refreshHealth(firstLoad = false) {
   try {
     const health = await request('/api/health');
     maxConcurrentRuns = health.maxConcurrentRuns ?? 2;
+    maxAttachments = health.maxAttachments ?? 5;
     providers = health.providers;
     effortOptions = health.effortOptions ?? {};
     if (firstLoad) byId('workspace-path').value = health.sourceRoot;

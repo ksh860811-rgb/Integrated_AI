@@ -27,9 +27,16 @@ export class RunStore {
       fs.copyFileSync(item.full, staged);
       return { originalRelative: item.relative, staged, bytes: item.bytes };
     });
+    const imageFiles = (request.images ?? []).map((item, index) => {
+      fs.mkdirSync(path.join(dir, 'images'), { recursive: true });
+      const name = `image${String(index + 1).padStart(2, '0')}${path.extname(item.full).toLowerCase()}`;
+      const staged = path.join(dir, 'images', name);
+      fs.copyFileSync(item.full, staged);
+      return { originalName: item.originalName, staged, bytes: item.bytes };
+    });
     const state = {
       id, status: 'queued', stage: 'queued', createdAt: now.toISOString(), updatedAt: now.toISOString(),
-      request: { ...request, inputs: inputFiles }, round: 0, events: [], result: null, error: null
+      request: { ...request, inputs: inputFiles, images: imageFiles }, round: 0, events: [], result: null, error: null
     };
     this.write(state);
     this.event(id, { kind: 'system', stage: 'queued', message: '실행이 생성되었습니다.' });

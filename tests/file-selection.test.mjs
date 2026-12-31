@@ -4,8 +4,10 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { RunStore } from '../src/store.mjs';
+import { ChatStore } from '../src/chats.mjs';
+import { AttachmentStore } from '../src/attachments.mjs';
 import { Engine } from '../src/engine.mjs';
-import { validateRequest, buildWorkspaceInventory, validateSelectedFileNames } from '../src/safety.mjs';
+import { validateRequest, buildWorkspaceInventory, validateSelectedFileNames, enforceSolePresentation } from '../src/safety.mjs';
 
 function setup() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'integrated-ai-autoselect-'));
@@ -173,6 +175,54 @@ test('a stageInputs failure midway leaves filesStaged unset and the retry stages
   // Idempotent: a second call with different items is a no-op once staged.
   const again = store.stageInputs(state.id, []);
   assert.equal(again.request.inputs.length, 2);
+});
+
+test('enforceSolePresentation rejects more than one PPTX or a PPTX mixed with anything else', () => {
+  assert.throws(() => enforceSolePresentation([{ relative: 'a.pptx' }, { relative: 'b.pptx' }]), /한 번에 하나만/);
+  assert.throws(() => enforceSolePresentation([{ relative: 'a.pptx' }, { relative: 'b.txt' }]), /함께 선택할 수 없습니다/);
+  assert.doesNotThrow(() => enforceSolePresentation([{ relative: 'a.pptx' }]));
+  assert.doesNotThrow(() => enforceSolePresentation([{ relative: 'a.txt' }, { relative: 'b.txt' }]));
+});
+
+test('an attached PPT blocks automatic selection of any workspace file, staging only the attachment', async () => {
+  const { config, store, engine } = setup();
+  fs.writeFileSync(path.join(config.sourceRoot, 'budget_plan.txt'), 'content', 'utf8');
+  const chats = new ChatStore(config.runsRoot, store);
+  const attachments = new AttachmentStore(config.runsRoot, { maxAttachments: 5, maxFileBytes: 1_000_000, maxImageBytes: 1_000_000 });
+  const chat = chats.create(null, config.sourceRoot, false);
+  const uploaded = attachments.upload(chat.id, 'deck.pptx', Buffer.from([0x50, 0x4b, 0x03, 0x04, 0, 0, 0, 0]));
+  const resolved = attachments.resolve(chat.id, [uploaded.id]);
+
+  const request = validateRequest(config, { goal: 'budget_plan과 deck 내용을 모두 반영해 주세요', workflow: 'solo', mock: true },
+    { documents: resolved, images: [] });
+  assert.equal(request.autoSelectFiles, true);
+  const state = store.create(request);
+  await engine.autoSelectFiles(state.id, state, new AbortController().signal);
+  const finished = store.read(state.id);
+  assert.deepEqual(finished.selectedFiles, []);
+  assert.equal(finished.request.inputs.length, 1);
+  assert.equal(finished.request.inputs[0].originalRelative, 'deck.pptx');
+});
+
+test('an attached document blocks automatic selection of a workspace PPT, staging only the attachment', async () => {
+  const { config, store, engine } = setup();
+  fs.writeFileSync(path.join(config.sourceRoot, 'quarterly_deck.pptx'), 'content', 'utf8');
+  const chats = new ChatStore(config.runsRoot, store);
+  const attachments = new AttachmentStore(config.runsRoot, { maxAttachments: 5, maxFileBytes: 1_000_000, maxImageBytes: 1_000_000 });
+  const chat = chats.create(null, config.sourceRoot, false);
+  const uploaded = attachments.upload(chat.id, 'notes.txt', Buffer.from('attached notes', 'utf8'));
+  const resolved = attachments.resolve(chat.id, [uploaded.id]);
+
+  const request = validateRequest(config, { goal: 'notes와 quarterly_deck 내용을 모두 반영해 주세요', workflow: 'solo', mock: true },
+    { documents: resolved, images: [] });
+  assert.equal(request.autoSelectFiles, true);
+  const state = store.create(request);
+  engine.start(state.id);
+  const finished = await waitFor(store, state.id, ['completed', 'failed']);
+  assert.equal(finished.status, 'completed', finished.error);
+  assert.deepEqual(finished.selectedFiles, []);
+  assert.equal(finished.request.inputs.length, 1);
+  assert.equal(finished.request.inputs[0].originalRelative, 'notes.txt');
 });
 
 test('a symlinked file inside the workspace never enters the inventory', t => {

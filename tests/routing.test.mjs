@@ -89,6 +89,17 @@ test('omitting model/effort leaves the CLI call without those flags', () => {
   assert.ok(!codex.args.includes('--effort'));
 });
 
+test('codex CLI call includes a --image flag per staged screenshot; other providers never receive it', () => {
+  const common = { executable: 'tool.exe', runDirectory: 'D:\\run', answerPath: 'D:\\run\\steps\\plan.answer.md',
+    cliTimeoutMinutes: 5, images: ['D:\\run\\images\\image01.png', 'D:\\run\\images\\image02.jpg'] };
+  const codex = buildProviderCommand({ provider: 'codex', ...common });
+  assert.ok(codex.args.includes('--image'));
+  assert.ok(codex.args.includes('D:\\run\\images\\image01.png'));
+  assert.ok(codex.args.includes('D:\\run\\images\\image02.jpg'));
+  const claude = buildProviderCommand({ provider: 'claude', ...common });
+  assert.ok(!claude.args.includes('--image'));
+});
+
 test('live requests reject a pinned provider whose CLI path is not configured', () => {
   const { root, config } = setup();
   config.providers = { codex: path.join(root, 'missing-codex.exe') };

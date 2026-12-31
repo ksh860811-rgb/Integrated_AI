@@ -9,6 +9,8 @@
   "cliTimeoutMinutes": 20,
   "maxSelectedFiles": 3,
   "maxFileBytes": 12000000,
+  "maxAttachments": 5,
+  "maxImageBytes": 8000000,
   "maxPromptChars": 65000,
   "providers": {
     "codex": "C:\\PATH_TO_CODEX\\codex.exe",

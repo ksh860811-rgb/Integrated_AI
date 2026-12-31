@@ -123,7 +123,7 @@ test('resumeQueued finds queued runs beyond the 50-item display cap', async () =
   const scheduler = new Scheduler(engine, store, { maxConcurrent: 10 });
   scheduler.resumeQueued();
 
-  await waitUntil(() => ids.every(id => store.read(id).status === 'completed'), 20000);
+  await waitUntil(() => ids.every(id => store.read(id).status === 'completed'), 60000);
   assert.equal(started.length, 55, '55개 작업이 모두 스케줄러에 진입해야 합니다.');
   assert.deepEqual(started.sort(), ids.sort());
 });

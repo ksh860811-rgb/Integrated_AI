@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import { RunStore } from './src/store.mjs';
 import { ChatStore } from './src/chats.mjs';
 import { ProjectStore } from './src/projects.mjs';
+import { AttachmentStore, normalizeAttachmentIds } from './src/attachments.mjs';
 import { Scheduler } from './src/scheduler.mjs';
 import { Engine } from './src/engine.mjs';
 import { PROVIDER_EFFORTS, inside, isReadOnlyWorkspace, listSourceFiles, validateRequest, validateWorkspaceRoot } from './src/safety.mjs';
@@ -19,6 +20,8 @@ if (!path.resolve(config.runsRoot).startsWith(path.resolve(projectRoot) + path.s
 const store = new RunStore(config.runsRoot);
 const chats = new ChatStore(config.runsRoot, store);
 const projects = new ProjectStore(config.runsRoot);
+const attachments = new AttachmentStore(config.runsRoot, { maxAttachments: config.maxAttachments ?? 5,
+  maxFileBytes: config.maxFileBytes, maxImageBytes: config.maxImageBytes ?? 8_000_000 });
 chats.migrate(projects, config);
 store.markInterrupted();
 const engine = new Engine(config, store);
@@ -60,6 +63,17 @@ async function readJson(req) {
   return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}');
 }
 
+async function readRaw(req, maxBytes) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > maxBytes) throw new Error('첨부 파일이 너무 큽니다.');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     const expectedHost = `${config.host}:${config.port}`;
@@ -77,6 +91,7 @@ const server = http.createServer(async (req, res) => {
       return reply(res, 200, { name: 'Integrated AI Workbench', sourceRoot: config.sourceRoot,
         maxRounds: config.maxRounds, maxSelectedFiles: config.maxSelectedFiles,
         maxConcurrentRuns: config.maxConcurrentRuns ?? 2,
+        maxAttachments: config.maxAttachments ?? 5, maxFileBytes: config.maxFileBytes, maxImageBytes: config.maxImageBytes ?? 8_000_000,
         modelOptions: config.modelOptions ?? {},
         effortOptions: Object.fromEntries(Object.entries(PROVIDER_EFFORTS).map(([name, set]) => [name, [...set]])),
         effortNote: 'codex의 허용 값은 선택한 모델에 따라 달라질 수 있어 모델/노력 조합까지 사전 검증되지는 않습니다.',
@@ -128,6 +143,25 @@ const server = http.createServer(async (req, res) => {
       const project = projects.ensureForRoot(config, root);
       return reply(res, 201, chats.create(project.id, root, project.readOnly));
     }
+    const attachmentListMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})\/attachments$/);
+    if (attachmentListMatch) {
+      const id = attachmentListMatch[1];
+      chats.read(id); // throws if the chat doesn't exist
+      if (req.method === 'GET') return reply(res, 200, { attachments: attachments.list(id) });
+      if (req.method === 'POST') {
+        const name = url.searchParams.get('name') ?? '';
+        const cap = Math.max(config.maxFileBytes, config.maxImageBytes ?? 8_000_000) + 1024;
+        const buffer = await readRaw(req, cap);
+        return reply(res, 201, attachments.upload(id, name, buffer));
+      }
+    }
+    const attachmentItemMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})\/attachments\/([a-f0-9]{32})$/);
+    if (attachmentItemMatch && req.method === 'DELETE') {
+      const [, id, attachmentId] = attachmentItemMatch;
+      chats.read(id);
+      attachments.delete(id, attachmentId);
+      return reply(res, 200, { ok: true });
+    }
     const chatMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages))?$/);
     if (chatMatch) {
       const id = chatMatch[1];
@@ -138,10 +172,16 @@ const server = http.createServer(async (req, res) => {
         if (latest && ['queued', 'running'].includes(store.read(latest.runId).status)) {
           throw new Error('이 채팅의 이전 작업이 끝난 뒤 다음 요청을 보내세요.');
         }
-        const request = validateRequest({ ...config, sourceRoot: chat.workspaceRoot }, await readJson(req));
+        const body = await readJson(req);
+        const attachmentIds = normalizeAttachmentIds(body.attachmentIds);
+        const resolved = attachments.resolve(id, attachmentIds);
+        const resolvedAttachments = { documents: resolved.filter(item => item.kind === 'document'),
+          images: resolved.filter(item => item.kind === 'image') };
+        const request = validateRequest({ ...config, sourceRoot: chat.workspaceRoot }, body, resolvedAttachments);
         request.chatId = id;
         request.history = chats.history(id);
         const state = store.create(request);
+        attachments.consume(id, attachmentIds);
         chats.addTurn(id, state.id, request.goal);
         scheduler.submit(state.id);
         return reply(res, 201, { id: state.id, chatId: id, status: store.read(state.id).status });

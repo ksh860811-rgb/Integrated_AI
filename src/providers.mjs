@@ -22,11 +22,12 @@ function stopTree(child) {
   }
 }
 
-export function buildProviderCommand({ provider, executable, model = '', effort = '', runDirectory, answerPath, cliTimeoutMinutes }) {
+export function buildProviderCommand({ provider, executable, model = '', effort = '', runDirectory, answerPath, cliTimeoutMinutes, images = [] }) {
   if (provider === 'codex') {
     const args = ['exec', '--sandbox', 'read-only', '--skip-git-repo-check', '--ephemeral', '--cd', runDirectory, '--output-last-message', answerPath, '-'];
     if (effort) args.splice(1, 0, '--effort', effort);
     if (model) args.splice(1, 0, '--model', model);
+    for (const image of images) args.splice(1, 0, '--image', image);
     return { file: executable, args };
   }
   if (provider === 'antigravity') {
@@ -48,13 +49,14 @@ export function buildProviderCommand({ provider, executable, model = '', effort 
   return { file: executable, args };
 }
 
-export async function callProvider({ config, provider, model = '', effort = '', prompt, runDirectory, key, signal, onProgress }) {
+export async function callProvider({ config, provider, model = '', effort = '', prompt, runDirectory, key, signal, onProgress, images = [] }) {
   if (!['codex', 'claude', 'antigravity'].includes(provider)) throw new Error('알 수 없는 AI입니다.');
   const executable = config.providers?.[provider];
   if (!executable || !fs.existsSync(executable)) throw new Error(`${provider} CLI 경로를 확인하세요: config.json`);
   if (provider === 'claude' && process.platform === 'win32' && /\.(cmd|bat)$/i.test(executable)) {
     throw new Error('Claude CLI는 config.json에 claude.exe의 절대 경로를 지정하세요.');
   }
+  if (images.length && provider !== 'codex') throw new Error('이미지 첨부는 Codex 호출에서만 지원됩니다.');
   if (prompt.length > config.maxPromptChars) throw new Error('AI 요청이 너무 깁니다. 파일이나 목표 범위를 줄이세요.');
   const dir = path.join(runDirectory, 'steps');
   const promptPath = path.join(dir, `${key}.prompt.txt`);
@@ -64,7 +66,7 @@ export async function callProvider({ config, provider, model = '', effort = '', 
   fs.writeFileSync(promptPath, prompt, 'utf8');
 
   const { file, args } = buildProviderCommand({ provider, executable, model, effort, runDirectory, answerPath,
-    cliTimeoutMinutes: config.cliTimeoutMinutes });
+    cliTimeoutMinutes: config.cliTimeoutMinutes, images });
 
   const child = spawn(file, args, { cwd: runDirectory, env: cleanEnvironment(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   const out = fs.openSync(stdoutPath, 'w');
