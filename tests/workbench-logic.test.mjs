@@ -1,0 +1,93 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay,
+  workflowExplainText } from '../app/workbench-logic.mjs';
+
+test('allowedRoleKeysFor: auto allows every pin slot, explicit workflows restrict to their own roles plus an optional reviewer', () => {
+  assert.deepEqual([...allowedRoleKeysFor('auto')].sort(), ['builder', 'head', 'reviewer', 'workerA', 'workerB']);
+  assert.deepEqual([...allowedRoleKeysFor('solo')].sort(), ['head']);
+  assert.deepEqual([...allowedRoleKeysFor('review')].sort(), ['builder', 'head', 'reviewer']);
+  assert.deepEqual([...allowedRoleKeysFor('collaborate')].sort(), ['head', 'reviewer', 'workerA', 'workerB']);
+  assert.deepEqual([...allowedRoleKeysFor('split')].sort(), ['head', 'reviewer', 'workerA', 'workerB']);
+});
+
+test('collectPins: never silently drops a nonempty pin, even when the workflow cannot use it', () => {
+  const inputs = { head: { provider: 'codex', model: '', effort: '' },
+    builder: { provider: 'claude', model: ' opus ', effort: 'high' },
+    workerA: { provider: 'claude', model: '', effort: '' },
+    workerB: { provider: '', model: '', effort: '' },
+    reviewer: { provider: '', model: '', effort: 'low' } };
+  assert.deepEqual(collectPins('review', inputs), {
+    head: { provider: 'codex' }, builder: { provider: 'claude', model: 'opus', effort: 'high' },
+    workerA: { provider: 'claude' }, reviewer: { effort: 'low' } });
+  // workerA is not usable in solo either, but it still must be collected: the
+  // server rejects it with a clear error instead of the UI silently dropping it.
+  assert.deepEqual(collectPins('solo', inputs),
+    { head: { provider: 'codex' }, builder: { provider: 'claude', model: 'opus', effort: 'high' },
+      workerA: { provider: 'claude' }, reviewer: { effort: 'low' } });
+});
+
+test('incompatiblePinKeys: flags only pinned roles (with a provider) the workflow cannot use', () => {
+  const inputs = { head: { provider: 'codex' }, builder: { provider: 'claude' },
+    workerA: { provider: 'claude' }, workerB: {}, reviewer: { effort: 'low' } };
+  assert.deepEqual(incompatiblePinKeys('solo', inputs), ['builder', 'workerA']);
+  assert.deepEqual(incompatiblePinKeys('review', inputs), ['workerA']);
+  // An effort-only value with no provider is not a real pin, so it never conflicts.
+  assert.deepEqual(incompatiblePinKeys('solo', { reviewer: { effort: 'low' } }), []);
+  assert.deepEqual(incompatiblePinKeys('auto', inputs), []);
+});
+
+test('collectPins: leaves pins empty when nothing is pinned, never defaulting to old role selections', () => {
+  const blank = Object.fromEntries(['head', 'builder', 'workerA', 'workerB', 'reviewer']
+    .map(key => [key, { provider: '', model: '', effort: '' }]));
+  assert.deepEqual(collectPins('auto', blank), {});
+});
+
+test('roleForStage maps every engine stage key to the correct role node, including ambiguous substrings', () => {
+  assert.equal(roleForStage('plan'), 'head');
+  assert.equal(roleForStage('round1_head_exec'), 'head');
+  assert.equal(roleForStage('round2_merged'), 'head');
+  assert.equal(roleForStage('round1_head_final'), 'head');
+  assert.equal(roleForStage('round1_final_answer'), 'head');
+  assert.equal(roleForStage('round1_builder'), 'builder');
+  assert.equal(roleForStage('round1_worker_a'), 'workerA');
+  assert.equal(roleForStage('round1_worker_a_revision'), 'workerA');
+  assert.equal(roleForStage('round1_worker_b'), 'workerB');
+  assert.equal(roleForStage('round1_reviewer'), 'reviewer');
+  assert.equal(roleForStage('round1_verify'), null);
+  assert.equal(roleForStage(), null);
+});
+
+test('activeRoleKeys: resolved roles are authoritative once a plan has run', () => {
+  assert.deepEqual(activeRoleKeys({ resolvedRoles: { head: 'codex', workerA: 'claude', workerB: 'antigravity', reviewer: 'claude' } }),
+    ['head', 'workerA', 'workerB', 'reviewer']);
+});
+
+test('activeRoleKeys: auto preview only shows head plus roles the user actually pinned', () => {
+  assert.deepEqual(activeRoleKeys({ workflow: 'auto', pins: {} }), ['head']);
+  assert.deepEqual(activeRoleKeys({ workflow: 'auto', pins: { reviewer: { provider: 'claude' } } }), ['head', 'reviewer']);
+});
+
+test('activeRoleKeys: explicit workflow preview shows its fixed roles, plus reviewer only if pinned', () => {
+  assert.deepEqual(activeRoleKeys({ workflow: 'review', pins: {} }), ['head', 'builder', 'reviewer']);
+  assert.deepEqual(activeRoleKeys({ workflow: 'collaborate', pins: {} }), ['head', 'workerA', 'workerB']);
+  assert.deepEqual(activeRoleKeys({ workflow: 'collaborate', pins: { reviewer: { provider: 'claude' } } }),
+    ['head', 'workerA', 'workerB', 'reviewer']);
+});
+
+test('roleDisplay: never mistakes a resolved/suggested role for a user pin, and never renders blank labels', () => {
+  assert.deepEqual(roleDisplay('head', { workflow: 'auto', pins: {} }), { provider: 'codex', model: '', effort: '' });
+  assert.deepEqual(roleDisplay('builder', { workflow: 'auto', pins: {} }), { provider: null, model: '', effort: '' });
+  assert.deepEqual(roleDisplay('builder', { workflow: 'review', pins: { builder: { provider: 'claude', model: 'opus' } } }),
+    { provider: 'claude', model: 'opus', effort: '' });
+  assert.deepEqual(roleDisplay('reviewer', { resolvedRoles: { reviewer: 'claude' }, resolvedModels: { reviewer: 'opus' }, resolvedEfforts: { reviewer: 'high' } }),
+    { provider: 'claude', model: 'opus', effort: 'high' });
+});
+
+test('workflowExplainText: explains HEAD\'s resolved choice (with an override reason when present) or the pre-run selection', () => {
+  assert.match(workflowExplainText({ resolvedWorkflow: 'review' }), /review/);
+  assert.match(workflowExplainText({ resolvedWorkflow: 'review', overrideMessage: 'builder 역할이 지정되어 review로 전환했습니다.' }),
+    /builder 역할이 지정되어 review로 전환했습니다\.$/);
+  assert.match(workflowExplainText({ workflow: 'auto' }), /자동으로 선택/);
+  assert.match(workflowExplainText({ workflow: 'split' }), /split/);
+});

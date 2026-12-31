@@ -35,21 +35,22 @@
       <form id="run-form">
         <label>작업 방식
           <select id="workflow">
-            <option value="review">수행 → 독립 검토</option>
-            <option value="collaborate">공동 제안 → 통합</option>
-            <option value="split">부분 분업 → 통합</option>
+            <option value="auto">자동 · HEAD가 결정</option>
+            <option value="solo">단독 수행 (solo)</option>
+            <option value="review">수행 → 독립 검토 (review)</option>
+            <option value="collaborate">공동 제안 → 통합 (collaborate)</option>
+            <option value="split">부분 분업 → 통합 (split)</option>
           </select>
         </label>
+        <p id="workflow-explain" class="workflow-explain muted"></p>
         <label>목표
-          <textarea id="goal" rows="8" maxlength="4000" placeholder="이 채팅에서 수행할 작업을 입력하세요. 결과 형식은 HEAD가 요청 내용과 선택 파일을 보고 판단합니다."></textarea>
+          <textarea id="goal" rows="8" maxlength="4000" placeholder="이 채팅에서 수행할 작업을 입력하세요. 작업 방식과 결과 형식은 기본적으로 HEAD가 요청 내용과 선택 파일을 보고 판단합니다."></textarea>
         </label>
-        <div class="section-title">AI 역할 <span class="muted">모델 이름은 비워 두면 CLI 기본값</span></div>
-        <div class="role-grid">
-          <label><span id="head-title">HEAD · 계획·최종 확인</span><select id="head"></select><input id="head-model" list="head-model-options" placeholder="기본 모델"></label>
-          <label><span id="slot-a-title">수행자</span><select id="slot-a"></select><input id="slot-a-model" list="slot-a-model-options" placeholder="기본 모델"></label>
-          <label><span id="slot-b-title">검토자</span><select id="slot-b"></select><input id="slot-b-model" list="slot-b-model-options" placeholder="기본 모델"></label>
-        </div>
-        <datalist id="head-model-options"></datalist><datalist id="slot-a-model-options"></datalist><datalist id="slot-b-model-options"></datalist>
+        <details id="role-panel" class="role-panel">
+          <summary>고급: 역할별 AI 지정 <span class="muted">선택 사항 · 비워두면 HEAD가 결정</span></summary>
+          <div id="role-pins" class="role-pins"></div>
+          <p id="role-pin-warning" class="role-pin-warning hidden"></p>
+        </details>
         <label>최대 검토 왕복 <span id="round-value">5회</span>
           <input id="rounds" type="range" min="1" max="5" value="5">
         </label>
@@ -69,9 +70,7 @@
         <div class="starfield"></div>
         <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
         <div class="center-core"><span class="core-glow"></span><span class="core-label">WORKFLOW<br>ENGINE</span></div>
-        <div class="role-node head" data-role="head"><span class="orb"></span><div class="role-label"><small>HEAD · 계획·최종 확인</small><strong id="head-name">Codex</strong><span id="head-state">대기</span></div></div>
-        <div class="role-node builder" data-role="slot-a"><span class="orb"></span><div class="role-label"><small id="stage-a-title">수행자</small><strong id="slot-a-name">Codex</strong><span id="slot-a-state">대기</span></div></div>
-        <div class="role-node reviewer" data-role="slot-b"><span class="orb"></span><div class="role-label"><small id="stage-b-title">검토자</small><strong id="slot-b-name">Claude</strong><span id="slot-b-state">대기</span></div></div>
+        <div id="role-nodes" class="role-nodes"></div>
         <div class="stage-footer"><span id="stage-line">실행할 작업을 선택하세요.</span><span id="elapsed">00:00</span></div>
       </div>
       <div class="run-controls"><button id="stop" disabled>■ 작업 중단</button><button id="resume" disabled>↻ 이어서 실행</button><span id="run-id" class="muted"></span></div>

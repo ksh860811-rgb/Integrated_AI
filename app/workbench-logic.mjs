@@ -1,0 +1,101 @@
+// Pure UI-state helpers shared by workbench.js and its tests. No DOM access
+// here so this module can be unit-tested directly under node:test.
+// Mirrors src/safety.mjs role/workflow constants, duplicated because this
+// runs in the browser and cannot import the node:fs-based safety module.
+
+export const ROLE_PIN_KEYS = ['head', 'builder', 'workerA', 'workerB', 'reviewer'];
+export const ROLE_DEFAULTS = { head: 'codex', builder: 'codex', reviewer: 'claude', workerA: 'claude', workerB: 'antigravity' };
+export const WORKFLOW_ROLE_KEYS = { solo: ['head'], review: ['head', 'builder', 'reviewer'],
+  collaborate: ['head', 'workerA', 'workerB'], split: ['head', 'workerA', 'workerB'] };
+export const ROLE_PIN_LABELS = { head: 'HEAD · 계획·최종 확인', builder: '수행자 (builder)',
+  workerA: '참여자 A (workerA)', workerB: '참여자 B (workerB)', reviewer: '독립 검토자 (reviewer)' };
+export const ROLE_STYLE = { head: 'head', builder: 'builder', workerA: 'builder', workerB: 'reviewer', reviewer: 'reviewer' };
+export const WORKFLOW_LABELS = { solo: '단독 수행(solo)', review: '수행 → 독립 검토(review)',
+  collaborate: '공동 제안 → 통합(collaborate)', split: '부분 분업 → 통합(split)' };
+
+export function allowedRoleKeysFor(workflow) {
+  if (workflow === 'auto') return new Set(ROLE_PIN_KEYS);
+  const keys = new Set(WORKFLOW_ROLE_KEYS[workflow] ?? ['head']);
+  if (workflow === 'collaborate' || workflow === 'split') keys.add('reviewer');
+  return keys;
+}
+
+// Builds the request-ready pins object from raw per-role {provider,model,effort}
+// UI values. Includes every nonempty pin even if the selected workflow can't
+// use it: the server rejects incompatible pins with a clear error, and a pin
+// must never be silently dropped before the user sees why it was rejected.
+// Only roles with no value set at all are skipped.
+export function collectPins(workflow, pinInputs = {}) {
+  const pins = {};
+  for (const key of ROLE_PIN_KEYS) {
+    const raw = pinInputs[key] ?? {};
+    const pin = {};
+    if (raw.provider) pin.provider = raw.provider;
+    if (raw.model?.trim()) pin.model = raw.model.trim();
+    if (raw.effort) pin.effort = raw.effort;
+    if (Object.keys(pin).length) pins[key] = pin;
+  }
+  return pins;
+}
+
+// Which currently-pinned roles (with a provider set) the selected workflow
+// cannot use, so the UI can warn the user instead of silently dropping them.
+export function incompatiblePinKeys(workflow, pinInputs = {}) {
+  const allowed = allowedRoleKeysFor(workflow);
+  return ROLE_PIN_KEYS.filter(key => !allowed.has(key) && pinInputs[key]?.provider);
+}
+
+// Maps a run's stage key (e.g. "round1_worker_a_revision") to the role node
+// it should highlight as active. Used by the stage UI and unit-tested
+// directly since a wrong mapping silently leaves the wrong node glowing.
+export function roleForStage(stage = '') {
+  if (stage === 'plan' || stage.includes('head_exec') || stage.includes('merged') ||
+    stage.includes('head_final') || stage.includes('final_answer')) return 'head';
+  if (stage.includes('worker_a')) return 'workerA';
+  if (stage.includes('worker_b')) return 'workerB';
+  if (stage.includes('builder')) return 'builder';
+  if (stage.includes('reviewer')) return 'reviewer';
+  return null;
+}
+
+// Which role nodes the stage should show. Once a run has resolvedRoles,
+// those are authoritative. Before that, this previews from the pins the
+// user has actually set (never from resolved/suggested roles, so a
+// not-yet-run preview never mistakes a HEAD suggestion for a user pin).
+export function activeRoleKeys({ resolvedRoles, workflow, pins = {} }) {
+  if (resolvedRoles) return Object.keys(resolvedRoles);
+  if (workflow === 'auto') {
+    const keys = ['head'];
+    for (const key of ['builder', 'workerA', 'workerB', 'reviewer']) if (pins[key]?.provider) keys.push(key);
+    return keys;
+  }
+  const keys = [...(WORKFLOW_ROLE_KEYS[workflow] ?? ['head'])];
+  if ((workflow === 'collaborate' || workflow === 'split') && pins.reviewer?.provider && !keys.includes('reviewer')) keys.push('reviewer');
+  return keys;
+}
+
+// What to display for a single role node: the resolved provider/model/effort
+// once known, otherwise the user's pin, otherwise HEAD's own default for the
+// head role, otherwise the explicit "HEAD decides" placeholder.
+export function roleDisplay(key, { resolvedRoles, resolvedModels, resolvedEfforts, pins = {} }) {
+  if (resolvedRoles) {
+    return { provider: resolvedRoles[key] ?? null, model: resolvedModels?.[key] || '', effort: resolvedEfforts?.[key] || '' };
+  }
+  const pin = pins[key];
+  if (pin?.provider) return { provider: pin.provider, model: pin.model || '', effort: pin.effort || '' };
+  if (key === 'head') return { provider: ROLE_DEFAULTS.head, model: pin?.model || '', effort: pin?.effort || '' };
+  return { provider: null, model: '', effort: '' };
+}
+
+// Concise explanation of HEAD's workflow decision for the composer, shown
+// after a plan resolves; falls back to a pre-run description of the
+// currently selected workflow.
+export function workflowExplainText({ resolvedWorkflow, overrideMessage, workflow }) {
+  if (resolvedWorkflow) {
+    const base = `HEAD가 선택한 작업 방식: ${WORKFLOW_LABELS[resolvedWorkflow] ?? resolvedWorkflow}`;
+    return overrideMessage ? `${base} · ${overrideMessage}` : base;
+  }
+  return workflow === 'auto'
+    ? 'HEAD가 목표를 분석해 작업 방식을 자동으로 선택합니다. 선택 결과와 이유는 실행 후 여기에 표시됩니다.'
+    : `선택한 작업 방식: ${WORKFLOW_LABELS[workflow] ?? workflow}`;
+}

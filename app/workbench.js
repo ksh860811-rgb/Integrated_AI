@@ -1,6 +1,10 @@
+import { ROLE_PIN_KEYS, ROLE_DEFAULTS, ROLE_PIN_LABELS, ROLE_STYLE,
+  allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay, workflowExplainText } from './workbench-logic.mjs';
+
 const byId = id => document.getElementById(id);
 const form = byId('run-form');
 const names = { codex: 'Codex', claude: 'Claude', antigravity: 'Antigravity' };
+
 let currentChat = null;
 let currentRunId = null;
 let currentState = null;
@@ -9,6 +13,9 @@ let selectedPaths = new Set();
 let maxSelectedFiles = 3;
 let maxConcurrentRuns = 2;
 let providers = null; // null = availability unknown (health not yet reachable)
+let effortOptions = {};
+let wasConnected = null; // null = no health check yet, used to detect reconnects
+const lastPinModelProvider = {}; // role key -> provider the model list was last fetched for
 
 async function request(url, options = {}) {
   const response = await fetch(url, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) } });
@@ -38,69 +45,208 @@ function statusText(status, queuePosition) {
   return status === 'queued' && queuePosition ? `${label} · 대기열 ${queuePosition}번` : label;
 }
 
-function roleKeys(workflow) {
-  return workflow === 'review' ? ['head', 'builder', 'reviewer'] : ['head', 'workerA', 'workerB'];
-}
+// --- Advanced role-pin panel -------------------------------------------------
 
-function roleValues() {
-  const keys = roleKeys(byId('workflow').value);
-  return {
-    roles: Object.fromEntries(keys.map((key, index) => [key, byId(['head', 'slot-a', 'slot-b'][index]).value])),
-    models: Object.fromEntries(keys.map((key, index) => [key, byId(`${['head', 'slot-a', 'slot-b'][index]}-model`).value.trim()]))
-  };
-}
-
-function setWorkflowUi(reset = false) {
-  const workflow = byId('workflow').value;
-  const second = workflow === 'review' ? '수행자' : (workflow === 'split' ? '분업 A' : '참여자 A');
-  const third = workflow === 'review' ? '독립 검토자' : (workflow === 'split' ? '분업 B' : '참여자 B');
-  byId('slot-a-title').textContent = second;
-  byId('slot-b-title').textContent = third;
-  byId('stage-a-title').textContent = second;
-  byId('stage-b-title').textContent = third;
-  if (reset) {
-    byId('head').value = 'codex';
-    byId('slot-a').value = workflow === 'review' ? 'codex' : 'claude';
-    byId('slot-b').value = workflow === 'review' ? 'claude' : (providers?.antigravity ? 'antigravity' : 'codex');
-    for (const slot of ['head', 'slot-a', 'slot-b']) { byId(`${slot}-model`).value = ''; loadModels(slot); }
+function buildRolePins() {
+  const root = byId('role-pins');
+  root.replaceChildren();
+  for (const key of ROLE_PIN_KEYS) {
+    const row = document.createElement('div'); row.className = 'role-pin'; row.dataset.role = key;
+    const title = document.createElement('span'); title.className = 'role-pin-title'; title.textContent = ROLE_PIN_LABELS[key];
+    const providerSelect = document.createElement('select'); providerSelect.id = `pin-${key}-provider`;
+    const modelInput = document.createElement('input'); modelInput.id = `pin-${key}-model`;
+    modelInput.setAttribute('list', `pin-${key}-model-options`); modelInput.placeholder = '모델 (선택)';
+    const modelList = document.createElement('datalist'); modelList.id = `pin-${key}-model-options`;
+    const effortSelect = document.createElement('select'); effortSelect.id = `pin-${key}-effort`;
+    row.append(title, providerSelect, modelInput, modelList, effortSelect);
+    root.append(row);
+    providerSelect.addEventListener('change', () => {
+      modelInput.value = '';
+      refreshPinAvailability(key);
+      updateWorkflowRoleAvailability();
+      if (!currentState) renderNodes(null);
+    });
+    modelInput.addEventListener('input', () => { if (!currentState) renderNodes(null); });
+    effortSelect.addEventListener('change', () => { if (!currentState) renderNodes(null); });
   }
-  if (!currentState) renderNodes(null);
 }
 
-async function loadModels(slot) {
-  const provider = byId(slot).value;
-  const list = byId(`${slot}-model-options`);
-  list.replaceChildren();
-  try {
-    const data = await request(`/api/models?provider=${encodeURIComponent(provider)}`);
-    if (byId(slot).value !== provider) return;
-    for (const model of data.models) {
-      const option = document.createElement('option'); option.value = model; list.append(option);
-    }
-  } catch { /* direct model ID entry remains available */ }
-}
-
-function populateProviders(reset = true) {
-  for (const slot of ['head', 'slot-a', 'slot-b']) {
-    const select = byId(slot);
+// forceModelRefresh: refetch /api/models for every selected provider even if
+// unchanged (used on first load and on reconnect); otherwise only roles whose
+// provider actually changed since the last fetch are requeried, so the 5s
+// health poll doesn't hammer /api/models for every provider on every tick.
+function populateRolePinProviders(forceModelRefresh = false) {
+  for (const key of ROLE_PIN_KEYS) {
+    const select = byId(`pin-${key}-provider`);
     const previous = select.value;
     select.replaceChildren();
-    for (const key of Object.keys(names)) {
-      const option = document.createElement('option');
-      option.value = key;
+    const first = document.createElement('option'); first.value = '';
+    first.textContent = key === 'head' ? `HEAD 기본값 · ${names[ROLE_DEFAULTS.head]}` : 'HEAD가 결정';
+    select.append(first);
+    for (const providerKey of Object.keys(names)) {
+      const option = document.createElement('option'); option.value = providerKey;
       // providers === null means health hasn't answered yet (or failed): show every
-      // provider as a selectable choice rather than leaving the dropdown empty, since
-      // "unknown availability" is not the same as "unavailable".
-      if (providers === null) option.textContent = `${names[key]} · 연결 확인 필요`;
+      // provider as selectable rather than leaving the dropdown empty.
+      if (providers === null) option.textContent = `${names[providerKey]} · 연결 확인 필요`;
       else {
-        option.textContent = providers[key] ? names[key] : `${names[key]} · 경로 확인 필요`;
-        option.disabled = !providers[key];
+        option.textContent = providers[providerKey] ? names[providerKey] : `${names[providerKey]} · 경로 확인 필요`;
+        option.disabled = !providers[providerKey];
       }
       select.append(option);
     }
-    if (previous && [...select.options].some(option => option.value === previous)) select.value = previous;
+    select.value = [...select.options].some(option => option.value === previous) ? previous : '';
+    updatePinEffortUi(key);
+    refreshPinModelsIfNeeded(key, forceModelRefresh);
   }
-  if (reset) setWorkflowUi(true);
+}
+
+async function loadPinModels(key, provider) {
+  const list = byId(`pin-${key}-model-options`);
+  list.replaceChildren();
+  try {
+    const data = await request(`/api/models?provider=${encodeURIComponent(provider)}`);
+    if (byId(`pin-${key}-provider`).value !== provider) return;
+    for (const model of data.models) { const option = document.createElement('option'); option.value = model; list.append(option); }
+  } catch { /* direct model ID entry remains available */ }
+}
+
+function refreshPinModelsIfNeeded(key, force = false) {
+  const provider = byId(`pin-${key}-provider`).value;
+  if (!force && lastPinModelProvider[key] === provider) return;
+  lastPinModelProvider[key] = provider;
+  if (!provider) { byId(`pin-${key}-model-options`).replaceChildren(); return; }
+  loadPinModels(key, provider);
+}
+
+// Rebuilds the effort dropdown and enabled-state for a pin row (no network
+// call), without clearing the user's chosen model/effort values, so
+// workflow switches never silently drop a pin.
+function updatePinEffortUi(key) {
+  const provider = byId(`pin-${key}-provider`).value;
+  const modelInput = byId(`pin-${key}-model`);
+  const effortSelect = byId(`pin-${key}-effort`);
+  modelInput.disabled = !provider;
+  effortSelect.disabled = !provider;
+  const previousEffort = effortSelect.value;
+  effortSelect.replaceChildren();
+  const blank = document.createElement('option'); blank.value = '';
+  blank.textContent = provider ? '추론 노력 (CLI 기본값)' : '—';
+  effortSelect.append(blank);
+  if (!provider) return;
+  for (const value of effortOptions[provider] ?? []) {
+    const option = document.createElement('option'); option.value = value; option.textContent = value; effortSelect.append(option);
+  }
+  if ([...effortSelect.options].some(option => option.value === previousEffort)) effortSelect.value = previousEffort;
+}
+
+// Full refresh for a pin row after the user explicitly changes its provider:
+// rebuilds the effort UI and always refetches that role's model list.
+function refreshPinAvailability(key) {
+  updatePinEffortUi(key);
+  refreshPinModelsIfNeeded(key, true);
+}
+
+// Visually disables empty pin rows the current workflow cannot use, without
+// clearing their values, so switching workflow and back restores them. Rows
+// that already have a pin the workflow can't use are never disabled: the
+// user must be able to see and clear them, not just watch the pin get
+// silently dropped or rejected by the server without recourse. A warning
+// below the panel lists any such conflicts immediately on workflow change.
+function updateWorkflowRoleAvailability() {
+  const workflow = byId('workflow').value;
+  const allowed = allowedRoleKeysFor(workflow);
+  const conflicts = new Set(incompatiblePinKeys(workflow, readPinInputs()));
+  for (const key of ROLE_PIN_KEYS) {
+    const row = document.querySelector(`.role-pin[data-role="${key}"]`);
+    const hasProvider = !!byId(`pin-${key}-provider`).value;
+    const unused = !allowed.has(key) && !hasProvider;
+    row?.classList.toggle('disabled', unused);
+    row?.classList.toggle('pin-conflict', conflicts.has(key));
+    byId(`pin-${key}-provider`).disabled = unused;
+    byId(`pin-${key}-model`).disabled = unused || !hasProvider;
+    byId(`pin-${key}-effort`).disabled = unused || !hasProvider;
+  }
+  const warning = byId('role-pin-warning');
+  if (conflicts.size) {
+    const labels = [...conflicts].map(key => ROLE_PIN_LABELS[key] ?? key).join(', ');
+    warning.textContent = `선택한 작업 방식에서는 다음 지정을 사용할 수 없습니다: ${labels}. 실행 시 서버가 거부하니, 지정을 비우거나 작업 방식을 바꾸세요.`;
+    warning.classList.remove('hidden');
+  } else {
+    warning.textContent = '';
+    warning.classList.add('hidden');
+  }
+}
+
+function readPinInputs() {
+  const pinInputs = {};
+  for (const key of ROLE_PIN_KEYS) {
+    pinInputs[key] = { provider: byId(`pin-${key}-provider`).value,
+      model: byId(`pin-${key}-model`).value, effort: byId(`pin-${key}-effort`).value };
+  }
+  return pinInputs;
+}
+
+// Every nonempty pin is sent regardless of workflow compatibility: the
+// server rejects incompatible pins with a clear error rather than the UI
+// silently dropping them (updateWorkflowRoleAvailability warns beforehand).
+function buildPins() {
+  return collectPins(byId('workflow').value, readPinInputs());
+}
+
+function applyPinsToUi(pins = {}) {
+  for (const key of ROLE_PIN_KEYS) {
+    const pin = pins[key] ?? {};
+    byId(`pin-${key}-provider`).value = pin.provider ?? '';
+    refreshPinAvailability(key);
+    byId(`pin-${key}-model`).value = pin.model ?? '';
+    byId(`pin-${key}-effort`).value = pin.effort ?? '';
+  }
+  updateWorkflowRoleAvailability();
+}
+
+// --- Workflow explanation -----------------------------------------------
+
+function renderWorkflowExplain() {
+  const node = byId('workflow-explain');
+  const override = currentState?.events?.filter(event => event.kind === 'override').at(-1);
+  node.textContent = workflowExplainText({ resolvedWorkflow: currentState?.resolvedWorkflow,
+    overrideMessage: override?.message, workflow: byId('workflow').value });
+}
+
+// --- Stage role nodes -----------------------------------------------------
+
+// Preview context for a run state that has not resolved roles yet (or no
+// run at all): uses the run's own pins when viewing a past/queued run, or
+// the live form's pins when composing a new message.
+function previewContext(state) {
+  if (state) return { resolvedRoles: state.resolvedRoles, resolvedModels: state.resolvedModels,
+    resolvedEfforts: state.resolvedEfforts, workflow: state.request.workflow, pins: state.request.pins ?? {} };
+  return { workflow: byId('workflow').value, pins: buildPins() };
+}
+
+function renderNodes(state) {
+  const context = previewContext(state);
+  const root = byId('role-nodes');
+  root.replaceChildren();
+  for (const key of activeRoleKeys(context)) {
+    const display = roleDisplay(key, context);
+    const active = state?.status === 'running' && roleForStage(state.stage) === key;
+    const node = document.createElement('div');
+    node.className = `role-node ${ROLE_STYLE[key] ?? 'builder'}`;
+    node.dataset.role = key;
+    node.classList.toggle('active', active);
+    const orb = document.createElement('span'); orb.className = 'orb';
+    const label = document.createElement('div'); label.className = 'role-label';
+    const small = document.createElement('small'); small.textContent = ROLE_PIN_LABELS[key] ?? key;
+    const strong = document.createElement('strong');
+    strong.textContent = display.provider
+      ? `${names[display.provider] ?? display.provider}${display.model ? ` · ${display.model}` : ''}${display.effort ? ` · ${display.effort}` : ''}`
+      : 'HEAD가 결정';
+    const span = document.createElement('span'); span.textContent = active ? '작업 중' : (state ? '대기' : '');
+    label.append(small, strong, span);
+    node.append(orb, label);
+    root.append(node);
+  }
 }
 
 function renderFileList() {
@@ -188,7 +334,6 @@ async function loadProjects() {
         try {
           const chat = await request(`/api/projects/${project.id}/chats`, { method: 'POST' });
           await selectChat(chat.id);
-          byId('goal').value = '';
           message('새 채팅을 만들었습니다.', true);
         } catch (error) { message(error.message); }
       });
@@ -225,6 +370,17 @@ async function loadLegacyRuns() {
   } catch (error) { root.textContent = error.message; }
 }
 
+// Resets the composer to a truly new chat's defaults: auto workflow, no
+// pins, default rounds and goal, so a new chat never inherits whatever the
+// previously open chat had set.
+function resetComposer() {
+  byId('goal').value = '';
+  byId('workflow').value = 'auto';
+  applyPinsToUi({});
+  byId('rounds').value = byId('rounds').defaultValue;
+  byId('round-value').textContent = `${byId('rounds').value}회`;
+}
+
 async function selectChat(id) {
   try {
     const chat = await request(`/api/chats/${id}`);
@@ -237,45 +393,18 @@ async function selectChat(id) {
     if (currentRunId) {
       await poll();
       if (currentState) {
+        // Restore what the user actually pinned on the latest turn, not the
+        // HEAD-resolved roles, so re-opening a chat never mistakes an
+        // auto-routed choice for a user pin.
         byId('workflow').value = currentState.request.workflow;
-        setWorkflowUi(false);
-        const keys = roleKeys(currentState.request.workflow);
-        for (const [index, slot] of ['head', 'slot-a', 'slot-b'].entries()) {
-          const key = keys[index];
-          const provider = currentState.request.roles[key] ??
-            (key === 'workerA' ? currentState.request.roles.builder : currentState.request.roles.reviewer);
-          if (provider) byId(slot).value = provider;
-          byId(`${slot}-model`).value = currentState.request.models?.[key] ?? '';
-          loadModels(slot);
-        }
+        applyPinsToUi(currentState.request.pins ?? {});
         byId('rounds').value = currentState.request.rounds;
         byId('round-value').textContent = `${currentState.request.rounds}회`;
       }
-    } else renderNodes(null);
+    } else { resetComposer(); renderNodes(null); byId('start').disabled = false; }
+    renderWorkflowExplain();
     await loadProjects();
   } catch (error) { message(error.message); }
-}
-
-function roleForStage(stage = '') {
-  if (stage === 'plan' || stage.includes('merged') || stage.includes('head_final')) return 'head';
-  if (stage.includes('builder') || stage.includes('worker_a') || stage === 'proposal_a') return 'slot-a';
-  if (stage.includes('reviewer') || stage.includes('worker_b') || stage === 'proposal_b') return 'slot-b';
-  return null;
-}
-
-function renderNodes(state) {
-  const workflow = state?.request?.workflow ?? byId('workflow').value;
-  const keys = roleKeys(workflow);
-  const values = state?.request?.roles ?? roleValues().roles;
-  for (const [index, slot] of ['head', 'slot-a', 'slot-b'].entries()) {
-    const key = keys[index];
-    const provider = values[key] ?? (key === 'workerA' ? values.builder : values.reviewer);
-    const model = state?.request?.models?.[key] ?? byId(`${slot}-model`).value.trim();
-    byId(`${slot}-name`).textContent = `${names[provider] ?? provider ?? '—'}${model ? ` · ${model}` : ''}`;
-    const active = state?.status === 'running' && roleForStage(state.stage) === slot;
-    document.querySelector(`[data-role="${slot}"]`).classList.toggle('active', active);
-    byId(`${slot}-state`).textContent = active ? '작업 중' : '대기';
-  }
 }
 
 function renderEvents(events = []) {
@@ -327,8 +456,8 @@ function renderState(state) {
   byId('elapsed').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   byId('stop').disabled = !['running', 'queued'].includes(state.status);
   byId('resume').disabled = !['failed', 'stopped', 'interrupted'].includes(state.status);
-  byId('start').disabled = state.status === 'running';
-  renderNodes(state); renderEvents(state.events); renderOutputs(state);
+  byId('start').disabled = ['queued', 'running'].includes(state.status);
+  renderNodes(state); renderEvents(state.events); renderOutputs(state); renderWorkflowExplain();
 }
 
 async function poll() {
@@ -367,11 +496,10 @@ form.addEventListener('submit', async event => {
   if (!currentChat) {
     message('현재 작업 폴더로 새 채팅을 먼저 만드세요.'); return;
   }
-  const { roles, models } = roleValues();
-  const body = { goal: byId('goal').value, workflow: byId('workflow').value, roles, models,
-    rounds: Number(byId('rounds').value), selectedFiles: [...selectedPaths],
-    mock: byId('mock').checked, externalTransfer: byId('transfer').checked };
   try {
+    const body = { goal: byId('goal').value, workflow: byId('workflow').value, pins: buildPins(),
+      rounds: Number(byId('rounds').value), selectedFiles: [...selectedPaths],
+      mock: byId('mock').checked, externalTransfer: byId('transfer').checked };
     const result = await request(`/api/chats/${currentChat.id}/messages`, { method: 'POST', body: JSON.stringify(body) });
     currentRunId = result.id;
     byId('goal').value = '';
@@ -393,16 +521,16 @@ byId('resume').addEventListener('click', async () => {
   catch (error) { message(error.message); }
 });
 byId('file-search').addEventListener('input', renderFileList);
-byId('workflow').addEventListener('change', () => setWorkflowUi(true));
+byId('workflow').addEventListener('change', () => {
+  updateWorkflowRoleAvailability();
+  renderWorkflowExplain();
+  if (!currentState) renderNodes(null);
+});
 byId('rounds').addEventListener('input', () => { byId('round-value').textContent = `${byId('rounds').value}회`; });
 byId('mock').addEventListener('change', () => {
   byId('transfer-line').classList.toggle('hidden', byId('mock').checked);
   byId('transfer').checked = false;
 });
-for (const slot of ['head', 'slot-a', 'slot-b']) {
-  byId(slot).addEventListener('change', () => { byId(`${slot}-model`).value = ''; loadModels(slot); renderNodes(null); });
-  byId(`${slot}-model`).addEventListener('input', () => { if (!currentState) renderNodes(null); });
-}
 for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => selectTab(tab.dataset.tab));
 
 async function refreshHealth(firstLoad = false) {
@@ -411,27 +539,37 @@ async function refreshHealth(firstLoad = false) {
     maxSelectedFiles = health.maxSelectedFiles;
     maxConcurrentRuns = health.maxConcurrentRuns ?? 2;
     providers = health.providers;
+    effortOptions = health.effortOptions ?? {};
     if (firstLoad) byId('workspace-path').value = health.sourceRoot;
     byId('rounds').max = health.maxRounds;
     byId('connection').textContent = '서버 연결됨';
     byId('transfer-line').classList.add('hidden');
-    // Never reset user-selected roles/models on a (re)connect; only the very
-    // first load seeds defaults. Reconnecting after an outage must preserve choices.
-    populateProviders(firstLoad);
-    for (const slot of ['head', 'slot-a', 'slot-b']) loadModels(slot);
+    // Never reset user-selected pins on a (re)connect; only refresh
+    // availability labels. Model lists are only refetched on first load or
+    // when reconnecting after a drop, not on every 5s health tick.
+    const reconnected = wasConnected === false;
+    wasConnected = true;
+    populateRolePinProviders(firstLoad || reconnected);
+    updateWorkflowRoleAvailability();
     return true;
   } catch (error) {
+    wasConnected = false;
     providers = null;
     byId('connection').textContent = `서버 연결 오류 · ${error.message}`;
-    populateProviders(firstLoad);
+    populateRolePinProviders(firstLoad);
+    updateWorkflowRoleAvailability();
     return false;
   }
 }
 
 async function initialize() {
-  // Populate the role selects immediately so they are never blank, even before
-  // the first health check resolves (or if it fails outright).
-  populateProviders();
+  // Populate the role pin selects immediately so they are never blank, even
+  // before the first health check resolves (or if it fails outright).
+  buildRolePins();
+  populateRolePinProviders();
+  updateWorkflowRoleAvailability();
+  renderWorkflowExplain();
+  renderNodes(null);
   const connected = await refreshHealth(true);
   try {
     await loadProjects();

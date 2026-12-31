@@ -26,6 +26,7 @@ const scheduler = new Scheduler(engine, store, { maxConcurrent: config.maxConcur
 scheduler.resumeQueued();
 
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
+  '.mjs': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
   '.md': 'text/markdown; charset=utf-8', '.txt': 'text/plain; charset=utf-8',
   '.pptx': 'application/vnd.openxmlformats-officedocument.presentationml.presentation' };
@@ -184,7 +185,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.method === 'GET') {
       const assets = { '/': 'index.html', '/app.js': 'app.js', '/workbench.js': 'workbench.js',
-        '/style.css': 'style.css', '/workbench.css': 'workbench.css' };
+        '/workbench-logic.mjs': 'workbench-logic.mjs', '/style.css': 'style.css', '/workbench.css': 'workbench.css' };
       const name = assets[pathname];
       if (name) return serveFile(res, path.join(projectRoot, 'app', name));
     }
