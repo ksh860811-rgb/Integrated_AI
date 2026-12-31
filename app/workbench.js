@@ -7,6 +7,7 @@ let currentState = null;
 let sourceFiles = [];
 let selectedPaths = new Set();
 let maxSelectedFiles = 3;
+let maxConcurrentRuns = 2;
 let providers = null; // null = availability unknown (health not yet reachable)
 
 async function request(url, options = {}) {
@@ -20,6 +21,21 @@ function message(text, good = false) {
   const node = byId('form-message');
   node.textContent = text;
   node.style.color = good ? '#8ce3cd' : '#ffae82';
+}
+
+function projectMessage(text, good = false) {
+  const node = byId('project-message');
+  node.textContent = text;
+  node.style.color = good ? '#8ce3cd' : '#ffae82';
+}
+
+const statusLabels = { queued: '대기', running: '작업 중', completed: '완료', failed: '오류',
+  stopped: '중단', interrupted: '중단', needs_review: '검토 필요' };
+
+function statusText(status, queuePosition) {
+  if (!status) return '';
+  const label = statusLabels[status] ?? status;
+  return status === 'queued' && queuePosition ? `${label} · 대기열 ${queuePosition}번` : label;
 }
 
 function roleKeys(workflow) {
@@ -131,7 +147,7 @@ function renderConversation(chat) {
     const text = document.createElement('p'); text.textContent = turn.goal;
     user.append(label, text); root.append(user);
     const answer = document.createElement('div'); answer.className = 'turn-card assistant';
-    const meta = document.createElement('small'); meta.textContent = `AI · ${turn.status}`;
+    const meta = document.createElement('small'); meta.textContent = `AI · ${statusText(turn.status, turn.queuePosition) || turn.status}`;
     const summary = document.createElement('p'); summary.textContent = turn.summary || turn.error || (turn.status === 'running' ? '작업 중...' : '결과 대기 중');
     const open = document.createElement('button'); open.type = 'button'; open.textContent = '진행 기록·결과 보기';
     open.addEventListener('click', async () => { currentRunId = turn.runId; await poll(); selectTab('events'); });
@@ -140,19 +156,50 @@ function renderConversation(chat) {
   root.scrollTop = root.scrollHeight;
 }
 
-async function loadChats() {
-  const root = byId('chat-list');
+function chatCard(chat) {
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'chat-card';
+  button.classList.toggle('active', chat.id === currentChat?.id);
+  const title = document.createElement('strong'); title.textContent = chat.title;
+  const detail = document.createElement('small');
+  detail.textContent = `${chat.turns}개 요청${chat.status ? ` · ${statusText(chat.status, chat.queuePosition)}` : ''}`;
+  button.append(title, detail);
+  button.addEventListener('click', () => selectChat(chat.id));
+  return button;
+}
+
+async function loadProjects() {
+  const root = byId('project-list');
   try {
-    const data = await request('/api/chats'); root.replaceChildren();
-    if (!data.chats.length) { root.textContent = '아직 채팅이 없습니다.'; return data.chats; }
-    for (const chat of data.chats) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'chat-card';
-      button.classList.toggle('active', chat.id === currentChat?.id);
-      const title = document.createElement('strong'); title.textContent = chat.title;
-      const detail = document.createElement('small'); detail.textContent = `${chat.workspaceRoot} · ${chat.turns}개 요청`;
-      button.append(title, detail); button.addEventListener('click', () => selectChat(chat.id)); root.append(button);
+    const data = await request('/api/projects'); root.replaceChildren();
+    byId('max-concurrent').textContent = maxConcurrentRuns;
+    if (!data.projects.length) { root.textContent = '등록된 프로젝트가 없습니다. 위에서 폴더를 등록하세요.'; return data.projects; }
+    for (const project of data.projects) {
+      const card = document.createElement('div'); card.className = 'project-card';
+      const head = document.createElement('div'); head.className = 'project-card-head';
+      const info = document.createElement('div');
+      const title = document.createElement('strong'); title.textContent = project.name;
+      const detail = document.createElement('small'); detail.textContent = project.root;
+      info.append(title, detail); head.append(info);
+      if (project.readOnly) { const badge = document.createElement('span'); badge.className = 'readonly-badge'; badge.textContent = '읽기 전용'; head.append(badge); }
+      card.append(head);
+      const newChat = document.createElement('button'); newChat.type = 'button'; newChat.className = 'secondary project-new-chat';
+      newChat.textContent = '＋ 새 채팅';
+      newChat.addEventListener('click', async () => {
+        try {
+          const chat = await request(`/api/projects/${project.id}/chats`, { method: 'POST' });
+          await selectChat(chat.id);
+          byId('goal').value = '';
+          message('새 채팅을 만들었습니다.', true);
+        } catch (error) { message(error.message); }
+      });
+      card.append(newChat);
+      const chatsRoot = document.createElement('div'); chatsRoot.className = 'project-chats';
+      if (!project.chats.length) { chatsRoot.innerHTML = '<p class="empty">아직 채팅이 없습니다.</p>'; }
+      else for (const chat of project.chats) chatsRoot.append(chatCard(chat));
+      card.append(chatsRoot);
+      root.append(card);
     }
-    return data.chats;
+    return data.projects;
   } catch (error) { root.textContent = error.message; return []; }
 }
 
@@ -184,7 +231,6 @@ async function selectChat(id) {
     currentChat = chat;
     currentRunId = chat.turns.at(-1)?.runId ?? null;
     currentState = null;
-    byId('workspace-path').value = chat.workspaceRoot;
     byId('current-chat-label').textContent = `${chat.title} · ${chat.workspaceRoot}${chat.readOnly ? ' · 읽기 전용' : ' · 결과 반영'}`;
     renderConversation(chat);
     await loadFiles();
@@ -206,7 +252,7 @@ async function selectChat(id) {
         byId('round-value').textContent = `${currentState.request.rounds}회`;
       }
     } else renderNodes(null);
-    await loadChats();
+    await loadProjects();
   } catch (error) { message(error.message); }
 }
 
@@ -269,10 +315,8 @@ function selectTab(tab) {
 
 function renderState(state) {
   currentState = state;
-  const labels = { queued: '대기', running: '작업 중', completed: '완료', failed: '오류',
-    stopped: '중단', interrupted: '중단', needs_review: '검토 필요' };
   byId('run-id').textContent = state.id;
-  byId('run-status').textContent = labels[state.status] ?? state.status;
+  byId('run-status').textContent = statusText(state.status, state.queuePosition) || state.status;
   byId('run-status').className = `status-pill ${state.status}`;
   byId('stage-line').textContent = state.error || `${state.stage} · ${state.progress?.provider ?? '진행 상태'}`;
   byId('metric-stage').textContent = `${state.stage}${state.outputType ? ` · ${state.outputType}` : ''}`;
@@ -281,7 +325,7 @@ function renderState(state) {
   const end = state.status === 'running' ? Date.now() : new Date(state.updatedAt).getTime();
   const seconds = Math.max(0, Math.floor((end - new Date(state.createdAt).getTime()) / 1000));
   byId('elapsed').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
-  byId('stop').disabled = state.status !== 'running';
+  byId('stop').disabled = !['running', 'queued'].includes(state.status);
   byId('resume').disabled = !['failed', 'stopped', 'interrupted'].includes(state.status);
   byId('start').disabled = state.status === 'running';
   renderNodes(state); renderEvents(state.events); renderOutputs(state);
@@ -296,32 +340,31 @@ async function poll() {
     if (previousStatus && previousStatus !== state.status && currentChat) {
       currentChat = await request(`/api/chats/${currentChat.id}`);
       renderConversation(currentChat);
-      loadChats();
+      loadProjects();
     }
   } catch (error) { message(error.message); }
 }
 
-byId('new-chat').addEventListener('click', async () => {
+byId('register-project').addEventListener('click', async () => {
   try {
-    const workspaceRoot = byId('workspace-path').value.trim();
-    const chat = await request('/api/chats', { method: 'POST', body: JSON.stringify({ workspaceRoot }) });
-    currentRunId = null; currentState = null;
-    await selectChat(chat.id);
-    byId('goal').value = '';
-    message('새 채팅을 만들었습니다.', true);
-  } catch (error) { message(error.message); }
+    const root = byId('workspace-path').value.trim();
+    const name = byId('project-name').value.trim();
+    await request('/api/projects', { method: 'POST', body: JSON.stringify({ root, name }) });
+    await loadProjects();
+    projectMessage('프로젝트를 등록했습니다. 아래 목록에서 새 채팅을 만드세요.', true);
+  } catch (error) { projectMessage(error.message); }
 });
 
 byId('pick-folder').addEventListener('click', async () => {
   try {
     const result = await request('/api/pick-folder', { method: 'POST' });
-    if (result.folder) { byId('workspace-path').value = result.folder; message('폴더를 선택했습니다. 새 채팅을 누르세요.', true); }
-  } catch (error) { message(error.message); }
+    if (result.folder) { byId('workspace-path').value = result.folder; projectMessage('폴더를 선택했습니다. 프로젝트 등록을 누르세요.', true); }
+  } catch (error) { projectMessage(error.message); }
 });
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  if (!currentChat || byId('workspace-path').value.trim().toLowerCase() !== currentChat.workspaceRoot.toLowerCase()) {
+  if (!currentChat) {
     message('현재 작업 폴더로 새 채팅을 먼저 만드세요.'); return;
   }
   const { roles, models } = roleValues();
@@ -335,7 +378,9 @@ form.addEventListener('submit', async event => {
     byId('transfer').checked = false;
     await selectChat(currentChat.id);
     selectTab('events');
-    message(body.mock ? '모의 실행을 시작했습니다.' : '선택 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.', true);
+    const started = body.mock ? '모의 실행을 시작했습니다.' : '선택 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.';
+    const queued = '같은 프로젝트나 동시 실행 한도 때문에 대기열에 추가되었습니다. 순서대로 자동 실행됩니다.';
+    message(result.status === 'queued' ? queued : started, true);
   } catch (error) { message(error.message); }
 });
 
@@ -364,6 +409,7 @@ async function refreshHealth(firstLoad = false) {
   try {
     const health = await request('/api/health');
     maxSelectedFiles = health.maxSelectedFiles;
+    maxConcurrentRuns = health.maxConcurrentRuns ?? 2;
     providers = health.providers;
     if (firstLoad) byId('workspace-path').value = health.sourceRoot;
     byId('rounds').max = health.maxRounds;
@@ -388,16 +434,17 @@ async function initialize() {
   populateProviders();
   const connected = await refreshHealth(true);
   try {
-    const chats = await loadChats();
+    await loadProjects();
     await loadLegacyRuns();
-    if (chats.length) await selectChat(chats[0].id);
+    const chats = await request('/api/chats');
+    if (chats.chats.length) await selectChat(chats.chats[0].id);
     else await loadFiles();
   } catch (error) { message(error.message); }
   if (!connected) message('서버에 연결하지 못했습니다. 연결이 복구되면 자동으로 갱신됩니다.');
 }
 
 setInterval(poll, 2000);
-setInterval(loadChats, 15000);
+setInterval(loadProjects, 15000);
 setInterval(loadLegacyRuns, 30000);
 // Keep polling regardless of current connection state, so a server failure
 // after a successful connection is detected and reflected, not just outages

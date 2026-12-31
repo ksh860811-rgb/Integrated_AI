@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { ChatStore } from '../src/chats.mjs';
+import { ProjectStore } from '../src/projects.mjs';
 import { RunStore } from '../src/store.mjs';
 import { applyWorkspaceOutput } from '../src/workspace-output.mjs';
 import { isReadOnlyWorkspace, validateRequest, validateWorkspaceRoot } from '../src/safety.mjs';
@@ -23,8 +24,10 @@ test('chats keep separate folders and prior completed turns', () => {
   const { config, workspace } = setup();
   const runs = new RunStore(config.runsRoot);
   const chats = new ChatStore(config.runsRoot, runs);
+  const projects = new ProjectStore(config.runsRoot);
   const folder = validateWorkspaceRoot(config, workspace);
-  const chat = chats.create(folder);
+  const project = projects.register(config, folder);
+  const chat = chats.create(project.id, folder);
   const request = validateRequest({ ...config, sourceRoot: folder }, {
     goal: '익명 예제 분석', workflow: 'split', mock: true,
     roles: { head: 'codex', workerA: 'claude', workerB: 'antigravity' } });

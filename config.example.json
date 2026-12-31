@@ -5,6 +5,7 @@
   "readOnlyRoots": ["D:\\YOUR_READ_ONLY_SOURCE"],
   "runsRoot": "D:\\Integrated_AI\\runs",
   "maxRounds": 5,
+  "maxConcurrentRuns": 2,
   "cliTimeoutMinutes": 20,
   "maxSelectedFiles": 3,
   "maxFileBytes": 12000000,

@@ -79,17 +79,23 @@ export class RunStore {
     return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : null;
   }
 
-  list() {
+  // Uncapped read of every run, newest first. Use this for lifecycle logic
+  // (resuming queued runs, marking interrupted ones) where losing an older
+  // run would be a correctness bug, not just a display truncation.
+  listAll() {
     return fs.readdirSync(this.root, { withFileTypes: true })
       .filter(entry => entry.isDirectory() && /^\d{8}T\d{6}_[a-f0-9]{8}$/.test(entry.name))
       .map(entry => { try { return this.read(entry.name); } catch { return null; } })
       .filter(Boolean)
-      .sort((a, b) => b.createdAt.localeCompare(a.createdAt))
-      .slice(0, 50);
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  }
+
+  list(limit = 50) {
+    return this.listAll().slice(0, limit);
   }
 
   markInterrupted() {
-    for (const state of this.list()) {
+    for (const state of this.listAll()) {
       if (state.status === 'running') {
         this.update(state.id, { status: 'interrupted', stage: 'interrupted', error: '프로그램이 종료되어 중단되었습니다.' });
       }

@@ -26,12 +26,31 @@ export class ChatStore {
     fs.renameSync(temp, file);
   }
 
-  create(workspaceRoot, readOnly = false) {
+  create(projectId, workspaceRoot, readOnly = false) {
     const now = new Date().toISOString();
-    const chat = { id: crypto.randomUUID(), workspaceRoot, readOnly, title: '새 채팅',
+    const chat = { id: crypto.randomUUID(), projectId, workspaceRoot, readOnly, title: '새 채팅',
       createdAt: now, updatedAt: now, turns: [] };
     this.write(chat);
     return chat;
+  }
+
+  // Backfills chats created before projects existed. Reads every chat file
+  // directly (not the capped/sorted `list()`) and assigns a project only
+  // when one is missing, without touching updatedAt so recency order is
+  // unaffected.
+  migrate(projects, config) {
+    for (const entry of fs.readdirSync(this.root, { withFileTypes: true })) {
+      if (!entry.isFile() || !/^[a-f0-9-]{36}\.json$/.test(entry.name)) continue;
+      const id = entry.name.slice(0, -5);
+      let chat;
+      try { chat = this.read(id); } catch { continue; }
+      if (chat.projectId) continue;
+      const project = projects.ensureForRoot(config, chat.workspaceRoot, chat.readOnly);
+      chat.projectId = project.id;
+      const file = this.file(id);
+      fs.writeFileSync(`${file}.tmp`, JSON.stringify(chat, null, 2), 'utf8');
+      fs.renameSync(`${file}.tmp`, file);
+    }
   }
 
   addTurn(id, runId, goal) {
@@ -42,13 +61,19 @@ export class ChatStore {
     return chat;
   }
 
-  list() {
+  // Uncapped read of every chat, newest first. Use this when grouping chats
+  // under projects, where hiding older chats would misreport project state,
+  // not just truncate a display list.
+  listAll() {
     return fs.readdirSync(this.root, { withFileTypes: true })
       .filter(entry => entry.isFile() && /^[a-f0-9-]{36}\.json$/.test(entry.name))
       .map(entry => { try { return this.read(entry.name.slice(0, -5)); } catch { return null; } })
       .filter(Boolean)
-      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
-      .slice(0, 100);
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }
+
+  list(limit = 100) {
+    return this.listAll().slice(0, limit);
   }
 
   view(id) {
@@ -56,6 +81,7 @@ export class ChatStore {
     return { ...chat, turns: chat.turns.map(turn => {
       const state = this.runStore.read(turn.runId);
       return { ...turn, status: state.status, stage: state.stage, error: state.error,
+        queuePosition: state.queuePosition ?? null,
         summary: state.result?.summary ?? '', outputFiles: this.runStore.outputFiles(turn.runId) };
     }) };
   }

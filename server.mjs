@@ -4,6 +4,8 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { RunStore } from './src/store.mjs';
 import { ChatStore } from './src/chats.mjs';
+import { ProjectStore } from './src/projects.mjs';
+import { Scheduler } from './src/scheduler.mjs';
 import { Engine } from './src/engine.mjs';
 import { inside, isReadOnlyWorkspace, listSourceFiles, validateRequest, validateWorkspaceRoot } from './src/safety.mjs';
 import { pickFolder } from './src/folder-picker.mjs';
@@ -16,8 +18,12 @@ if (!fs.existsSync(config.sourceRoot)) throw new Error('참고 폴더가 없습�
 if (!path.resolve(config.runsRoot).startsWith(path.resolve(projectRoot) + path.sep)) throw new Error('runsRoot는 프로그램 폴더 안이어야 합니다.');
 const store = new RunStore(config.runsRoot);
 const chats = new ChatStore(config.runsRoot, store);
+const projects = new ProjectStore(config.runsRoot);
+chats.migrate(projects, config);
 store.markInterrupted();
 const engine = new Engine(config, store);
+const scheduler = new Scheduler(engine, store, { maxConcurrent: config.maxConcurrentRuns ?? 2 });
+scheduler.resumeQueued();
 
 const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8',
   '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8',
@@ -69,6 +75,7 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/health') {
       return reply(res, 200, { name: 'Integrated AI Workbench', sourceRoot: config.sourceRoot,
         maxRounds: config.maxRounds, maxSelectedFiles: config.maxSelectedFiles,
+        maxConcurrentRuns: config.maxConcurrentRuns ?? 2,
         modelOptions: config.modelOptions ?? {},
         providers: Object.fromEntries(Object.entries(config.providers).map(([name, executable]) => [name, fs.existsSync(executable)])) });
     }
@@ -87,14 +94,36 @@ const server = http.createServer(async (req, res) => {
       const folder = await pickFolder();
       return reply(res, 200, { folder });
     }
+    if (req.method === 'GET' && pathname === '/api/projects') {
+      const allChats = chats.listAll();
+      return reply(res, 200, { projects: projects.list().map(project => ({ id: project.id, name: project.name,
+        root: project.root, readOnly: project.readOnly, createdAt: project.createdAt, updatedAt: project.updatedAt,
+        chats: allChats.filter(chat => chat.projectId === project.id).map(chat => {
+          const latest = chat.turns.at(-1);
+          const latestState = latest ? store.read(latest.runId) : null;
+          return { id: chat.id, title: chat.title, updatedAt: chat.updatedAt, turns: chat.turns.length,
+            status: latestState?.status ?? null, queuePosition: latestState?.queuePosition ?? null };
+        }) })) });
+    }
+    if (req.method === 'POST' && pathname === '/api/projects') {
+      const body = await readJson(req);
+      return reply(res, 201, projects.register(config, body.root, body.name));
+    }
+    const projectChatsMatch = pathname.match(/^\/api\/projects\/([a-f0-9-]{36})\/chats$/);
+    if (req.method === 'POST' && projectChatsMatch) {
+      const project = projects.read(projectChatsMatch[1]);
+      return reply(res, 201, chats.create(project.id, project.root, project.readOnly));
+    }
     if (req.method === 'GET' && pathname === '/api/chats') {
       return reply(res, 200, { chats: chats.list().map(chat => ({ id: chat.id, title: chat.title,
-        workspaceRoot: chat.workspaceRoot, updatedAt: chat.updatedAt, turns: chat.turns.length })) });
+        projectId: chat.projectId ?? null, workspaceRoot: chat.workspaceRoot,
+        updatedAt: chat.updatedAt, turns: chat.turns.length })) });
     }
     if (req.method === 'POST' && pathname === '/api/chats') {
       const body = await readJson(req);
       const root = validateWorkspaceRoot(config, body.workspaceRoot);
-      return reply(res, 201, chats.create(root, isReadOnlyWorkspace(config, root)));
+      const project = projects.ensureForRoot(config, root);
+      return reply(res, 201, chats.create(project.id, root, project.readOnly));
     }
     const chatMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages))?$/);
     if (chatMatch) {
@@ -107,30 +136,24 @@ const server = http.createServer(async (req, res) => {
           throw new Error('이 채팅의 이전 작업이 끝난 뒤 다음 요청을 보내세요.');
         }
         const request = validateRequest({ ...config, sourceRoot: chat.workspaceRoot }, await readJson(req));
-        if (!request.mock && [...engine.active.keys()].some(activeId => {
-          const other = store.read(activeId).request;
-          return !other.mock && other.workspaceRoot?.toLowerCase() === chat.workspaceRoot.toLowerCase();
-        })) {
-          throw new Error('같은 작업 폴더에서 실제 작업이 진행 중입니다. 완료 후 다음 요청을 보내세요.');
-        }
         request.chatId = id;
         request.history = chats.history(id);
         const state = store.create(request);
         chats.addTurn(id, state.id, request.goal);
-        engine.start(state.id);
-        return reply(res, 201, { id: state.id, chatId: id });
+        scheduler.submit(state.id);
+        return reply(res, 201, { id: state.id, chatId: id, status: store.read(state.id).status });
       }
     }
     if (req.method === 'GET' && pathname === '/api/runs') {
       return reply(res, 200, { runs: store.list().map(state => ({ id: state.id, status: state.status,
-        stage: state.stage, createdAt: state.createdAt, goal: state.request.goal,
+        stage: state.stage, createdAt: state.createdAt, goal: state.request.goal, queuePosition: state.queuePosition ?? null,
         workflow: state.request.workflow, chatId: state.request.chatId ?? null })) });
     }
     if (req.method === 'POST' && pathname === '/api/runs') {
       const request = validateRequest(config, await readJson(req));
       const state = store.create(request);
-      engine.start(state.id);
-      return reply(res, 201, { id: state.id });
+      scheduler.submit(state.id);
+      return reply(res, 201, { id: state.id, status: store.read(state.id).status });
     }
     const runMatch = pathname.match(/^\/api\/runs\/([^/]+)(?:\/(.*))?$/);
     if (runMatch) {
@@ -138,10 +161,14 @@ const server = http.createServer(async (req, res) => {
       const action = runMatch[2] ?? '';
       const state = store.read(id);
       if (req.method === 'GET' && !action) return reply(res, 200, { ...state, outputFiles: store.outputFiles(id) });
-      if (req.method === 'POST' && action === 'stop') { engine.stop(id); return reply(res, 200, { ok: true }); }
+      if (req.method === 'POST' && action === 'stop') {
+        if (state.status === 'queued') scheduler.cancel(id); else engine.stop(id);
+        return reply(res, 200, { ok: true });
+      }
       if (req.method === 'POST' && action === 'resume') {
         if (!['failed', 'interrupted', 'stopped'].includes(state.status)) throw new Error('이 상태에서는 재개할 수 없습니다.');
-        engine.start(id);
+        store.update(id, { status: 'queued', stage: 'queued', error: null });
+        scheduler.submit(id);
         return reply(res, 200, { ok: true });
       }
       if (req.method === 'GET' && action.startsWith('files/')) {

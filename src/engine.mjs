@@ -140,11 +140,11 @@ function reviewPrompt(context, plan, proposal) {
 export class Engine {
   constructor(config, store) { this.config = config; this.store = store; this.active = new Map(); }
 
-  start(id) {
+  start(id, onSettled) {
     if (this.active.has(id)) throw new Error('이미 실행 중입니다.');
     const controller = new AbortController();
     this.active.set(id, controller);
-    const task = this.execute(id, controller.signal).finally(() => this.active.delete(id));
+    const task = this.execute(id, controller.signal).finally(() => { this.active.delete(id); onSettled?.(); });
     task.catch(() => {});
   }
 
