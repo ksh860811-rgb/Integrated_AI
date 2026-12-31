@@ -24,6 +24,30 @@ function Test-Workbench {
     }
 }
 
+function Wait-ForAppWindowClose {
+    param(
+        [System.Diagnostics.Process]$LauncherProcess,
+        [string]$ProfileDirectory
+    )
+    # Chromium browsers hand off to an already-running instance and exit the
+    # launching process immediately while the real window stays open under a
+    # different msedge.exe process. Waiting only on $LauncherProcess would make
+    # the app look closed (and the server get killed) while the window is still
+    # on screen, so also poll for any msedge.exe still using our profile dir.
+    $LauncherProcess.WaitForExit()
+    while ($true) {
+        $stillOpen = $null
+        try {
+            $stillOpen = Get-CimInstance Win32_Process -Filter "Name = 'msedge.exe'" -ErrorAction Stop |
+                Where-Object { $_.CommandLine -and $_.CommandLine.Contains($ProfileDirectory) }
+        } catch {
+            break
+        }
+        if (-not $stillOpen) { break }
+        Start-Sleep -Milliseconds 500
+    }
+}
+
 try {
     $config = Get-Content -LiteralPath (Join-Path $projectRoot 'config.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     if ($config.host -ne '127.0.0.1' -or [int]$config.port -lt 1 -or [int]$config.port -gt 65535) {
@@ -70,7 +94,7 @@ try {
     New-Item -ItemType Directory -Path $profileDirectory -Force | Out-Null
     $edgeArgs = @("--app=$address", "--user-data-dir=`"$profileDirectory`"", '--no-first-run', '--disable-background-mode')
     $windowProcess = Start-Process -FilePath $edge -ArgumentList $edgeArgs -PassThru
-    $windowProcess.WaitForExit()
+    Wait-ForAppWindowClose -LauncherProcess $windowProcess -ProfileDirectory $profileDirectory
 } catch {
     Show-LaunchError $_.Exception.Message
     exit 1

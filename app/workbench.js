@@ -7,7 +7,7 @@ let currentState = null;
 let sourceFiles = [];
 let selectedPaths = new Set();
 let maxSelectedFiles = 3;
-let providers = {};
+let providers = null; // null = availability unknown (health not yet reachable)
 
 async function request(url, options = {}) {
   const response = await fetch(url, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) } });
@@ -45,7 +45,7 @@ function setWorkflowUi(reset = false) {
   if (reset) {
     byId('head').value = 'codex';
     byId('slot-a').value = workflow === 'review' ? 'codex' : 'claude';
-    byId('slot-b').value = workflow === 'review' ? 'claude' : (providers.antigravity ? 'antigravity' : 'codex');
+    byId('slot-b').value = workflow === 'review' ? 'claude' : (providers?.antigravity ? 'antigravity' : 'codex');
     for (const slot of ['head', 'slot-a', 'slot-b']) { byId(`${slot}-model`).value = ''; loadModels(slot); }
   }
   if (!currentState) renderNodes(null);
@@ -64,18 +64,27 @@ async function loadModels(slot) {
   } catch { /* direct model ID entry remains available */ }
 }
 
-function populateProviders() {
+function populateProviders(reset = true) {
   for (const slot of ['head', 'slot-a', 'slot-b']) {
-    const select = byId(slot); select.replaceChildren();
+    const select = byId(slot);
+    const previous = select.value;
+    select.replaceChildren();
     for (const key of Object.keys(names)) {
       const option = document.createElement('option');
       option.value = key;
-      option.textContent = providers[key] ? names[key] : `${names[key]} · 경로 확인 필요`;
-      option.disabled = !providers[key];
+      // providers === null means health hasn't answered yet (or failed): show every
+      // provider as a selectable choice rather than leaving the dropdown empty, since
+      // "unknown availability" is not the same as "unavailable".
+      if (providers === null) option.textContent = `${names[key]} · 연결 확인 필요`;
+      else {
+        option.textContent = providers[key] ? names[key] : `${names[key]} · 경로 확인 필요`;
+        option.disabled = !providers[key];
+      }
       select.append(option);
     }
+    if (previous && [...select.options].some(option => option.value === previous)) select.value = previous;
   }
-  setWorkflowUi(true);
+  if (reset) setWorkflowUi(true);
 }
 
 function renderFileList() {
@@ -351,25 +360,47 @@ for (const slot of ['head', 'slot-a', 'slot-b']) {
 }
 for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => selectTab(tab.dataset.tab));
 
-async function initialize() {
+async function refreshHealth(firstLoad = false) {
   try {
     const health = await request('/api/health');
     maxSelectedFiles = health.maxSelectedFiles;
     providers = health.providers;
-    byId('workspace-path').value = health.sourceRoot;
+    if (firstLoad) byId('workspace-path').value = health.sourceRoot;
     byId('rounds').max = health.maxRounds;
     byId('connection').textContent = '서버 연결됨';
     byId('transfer-line').classList.add('hidden');
-    populateProviders();
+    // Never reset user-selected roles/models on a (re)connect; only the very
+    // first load seeds defaults. Reconnecting after an outage must preserve choices.
+    populateProviders(firstLoad);
     for (const slot of ['head', 'slot-a', 'slot-b']) loadModels(slot);
+    return true;
+  } catch (error) {
+    providers = null;
+    byId('connection').textContent = `서버 연결 오류 · ${error.message}`;
+    populateProviders(firstLoad);
+    return false;
+  }
+}
+
+async function initialize() {
+  // Populate the role selects immediately so they are never blank, even before
+  // the first health check resolves (or if it fails outright).
+  populateProviders();
+  const connected = await refreshHealth(true);
+  try {
     const chats = await loadChats();
     await loadLegacyRuns();
     if (chats.length) await selectChat(chats[0].id);
     else await loadFiles();
-  } catch (error) { byId('connection').textContent = '서버 연결 오류'; message(error.message); }
+  } catch (error) { message(error.message); }
+  if (!connected) message('서버에 연결하지 못했습니다. 연결이 복구되면 자동으로 갱신됩니다.');
 }
 
 setInterval(poll, 2000);
 setInterval(loadChats, 15000);
 setInterval(loadLegacyRuns, 30000);
+// Keep polling regardless of current connection state, so a server failure
+// after a successful connection is detected and reflected, not just outages
+// before the first successful connection.
+setInterval(() => { refreshHealth(); }, 5000);
 initialize();
