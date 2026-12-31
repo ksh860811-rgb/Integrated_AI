@@ -144,7 +144,11 @@ export function resolveInputs(config, selectedFiles) {
     if (!inside(root, fs.realpathSync(full))) throw new Error('연결 경로가 참고 폴더 밖을 가리킵니다.');
     if (!INPUT_EXTENSIONS.has(path.extname(full).toLowerCase())) throw new Error('지원하지 않는 입력 파일 형식입니다.');
     if (stat.size > config.maxFileBytes) throw new Error('파일 크기 제한을 초과했습니다.');
-    return { relative: relative.replaceAll('\\', '/'), full, bytes: stat.size };
+    // origin marks this as a true workspace file (as opposed to an uploaded attachment),
+    // which applyWorkspaceOutput later relies on to authorize overwriting an existing
+    // workspace file: only a path the user actually selected from the workspace itself
+    // can ever replace a workspace file that already exists at apply time.
+    return { relative: relative.replaceAll('\\', '/'), full, bytes: stat.size, origin: 'workspace' };
   });
 }
 
@@ -264,7 +268,8 @@ export function validateRequest(config, body, attachments = { documents: [], ima
   }
   const autoSelectFiles = body.selectedFiles === undefined;
   const selectedInputs = autoSelectFiles ? [] : resolveInputs(config, body.selectedFiles);
-  const attachmentDocs = (attachments.documents ?? []).map(doc => ({ relative: doc.name, full: doc.full, bytes: doc.bytes }));
+  const attachmentDocs = (attachments.documents ?? []).map(doc => (
+    { relative: doc.name, full: doc.full, bytes: doc.bytes, origin: 'attachment' }));
   const inputs = [...selectedInputs, ...attachmentDocs];
   if (taskType === 'presentation' && inputs.some(x => !x.relative.toLowerCase().endsWith('.pptx'))) {
     throw new Error('PPT 작업에는 .pptx만 선택하세요.');

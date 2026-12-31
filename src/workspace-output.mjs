@@ -1,6 +1,34 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import crypto from 'node:crypto';
 import { inside, isReadOnlyWorkspace, safeRelative } from './safety.mjs';
+
+function sha256(file) {
+  return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+// A workspace file that already exists at the destination may only be replaced when the
+// exact relative path was actually selected from this workspace (never an attachment, and
+// never merely by a matching name) and the file's bytes still match the snapshot staged at
+// selection time. Runs persisted before this check existed carry no "origin" tag on their
+// inputs, so they fall through to the rejection below, which is the conservative behavior
+// we want for them.
+function findWorkspaceInput(inputs, relative) {
+  const normalized = relative.replaceAll('\\', '/');
+  return (inputs ?? []).find(item => item.origin === 'workspace' &&
+    typeof item.originalRelative === 'string' && item.originalRelative.replaceAll('\\', '/') === normalized);
+}
+
+function checkExistingReplacement(request, relative, target) {
+  if (!fs.existsSync(target)) return;
+  const match = findWorkspaceInput(request.inputs, relative);
+  if (!match || !match.staged || !fs.existsSync(match.staged)) {
+    throw new Error(`선택하지 않은 기존 작업 파일은 결과로 덮어쓸 수 없습니다: ${relative}`);
+  }
+  if (sha256(target) !== sha256(match.staged)) {
+    throw new Error(`작업 폴더 파일이 선택 이후 변경되어 결과를 반영할 수 없습니다: ${relative}`);
+  }
+}
 
 function validateDestination(config, root, relative) {
   const safe = safeRelative(relative);
@@ -46,10 +74,18 @@ export function applyWorkspaceOutput(config, request, runDirectory, paths) {
     }
     return { ...destination, source };
   });
+  // Preflight every destination before any backup or write happens: a staged output must
+  // never silently overwrite a workspace file that changed, or was never selected, since
+  // the run's inputs were staged.
+  for (const item of destinations) checkExistingReplacement(request, item.relative, item.target);
   const backups = path.join(runDirectory, 'backup');
   const applied = [];
   try {
     for (const item of destinations) {
+      // Re-check right before writing to close the window between the preflight pass
+      // above and this file's own write; any destination that appeared or changed in
+      // between is rejected the same way a pre-existing stale file would be.
+      checkExistingReplacement(request, item.relative, item.target);
       const backup = path.join(backups, item.relative);
       const existed = fs.existsSync(item.target);
       if (existed) {

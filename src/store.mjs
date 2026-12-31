@@ -25,7 +25,7 @@ export class RunStore {
       const name = `input${String(index + 1).padStart(2, '0')}${path.extname(item.full).toLowerCase()}`;
       const staged = path.join(dir, 'input', name);
       fs.copyFileSync(item.full, staged);
-      return { originalRelative: item.relative, staged, bytes: item.bytes };
+      return { originalRelative: item.relative, staged, bytes: item.bytes, origin: item.origin };
     });
     const imageFiles = (request.images ?? []).map((item, index) => {
       fs.mkdirSync(path.join(dir, 'images'), { recursive: true });
@@ -58,7 +58,7 @@ export class RunStore {
       const name = `input${String(existingCount + index + 1).padStart(2, '0')}${path.extname(item.full).toLowerCase()}`;
       const staged = path.join(dir, name);
       fs.copyFileSync(item.full, staged);
-      return { originalRelative: item.relative, staged, bytes: item.bytes };
+      return { originalRelative: item.relative, staged, bytes: item.bytes, origin: item.origin };
     });
     state.request.inputs = [...state.request.inputs, ...inputFiles];
     state.request.filesStaged = true;
