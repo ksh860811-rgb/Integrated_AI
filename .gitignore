@@ -1,0 +1,13 @@
+runs/
+*.log
+node_modules/
+.desktop-profile*/
+config.json
+*.lnk
+claude_review.txt
+VALIDATION.md
+.env
+.env.*
+*.pfx
+*.pem
+*.key

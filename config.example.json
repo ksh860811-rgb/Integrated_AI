@@ -1,0 +1,15 @@
+{
+  "host": "127.0.0.1",
+  "port": 8765,
+  "sourceRoot": "D:\\YOUR_READ_ONLY_SOURCE",
+  "runsRoot": "D:\\Integrated_AI\\runs",
+  "maxRounds": 5,
+  "cliTimeoutMinutes": 20,
+  "maxSelectedFiles": 3,
+  "maxFileBytes": 12000000,
+  "maxPromptChars": 65000,
+  "providers": {
+    "codex": "C:\\PATH_TO_CODEX\\codex.exe",
+    "claude": "C:\\PATH_TO_CLAUDE\\claude.exe"
+  }
+}
