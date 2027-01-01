@@ -1,7 +1,8 @@
 import { ROLE_PIN_KEYS, ROLE_DEFAULTS, ROLE_PIN_LABELS, ROLE_STYLE, WORKFLOW_LABELS,
   allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay, workflowExplainText,
   roleAvailability, CUSTOM_MODEL_VALUE, modelSelectValueFor, resolveModelSelection, isStaleModelResponse,
-  isDeleteConfirmed, transferLineHidden } from './workbench-logic.mjs';
+  isDeleteConfirmed, transferLineHidden, composerModeFor, newAlertableMessages, messagesForRun, hasResultMessage,
+  messageRoleLabel, messageKindLabel, titleWithBadge } from './workbench-logic.mjs';
 
 const byId = id => document.getElementById(id);
 const form = byId('run-form');
@@ -20,6 +21,10 @@ let pendingAttachments = [];
 let maxAttachments = 5;
 const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
 const DOCUMENT_EXTENSIONS = ['.pptx', '.docx', '.md', '.txt', '.sas', '.r', '.py'];
+const baseTitle = document.title;
+const alertedMessageIds = new Set();
+let replyMode = false;
+let midrunMode = false;
 
 async function request(url, options = {}) {
   const response = await fetch(url, { ...options, headers: { 'Content-Type': 'application/json', ...(options.headers ?? {}) } });
@@ -38,6 +43,46 @@ function projectMessage(text, good = false) {
   const node = byId('project-message');
   node.textContent = text;
   node.style.color = good ? '#8ce3cd' : '#ffae82';
+}
+
+// Small in-app toast for new issue/decision/result/error chat messages. Text
+// is generic (kind label only, never the message body) so nothing
+// confidential ever appears outside the chat itself.
+function toast(text) {
+  const stack = byId('toast-stack');
+  const node = document.createElement('div'); node.className = 'toast'; node.textContent = text;
+  stack.append(node);
+  setTimeout(() => node.remove(), 6000);
+}
+
+// Best-effort numeric badge on the tab favicon; silently does nothing if
+// canvas/favicon manipulation is unsupported.
+function setFaviconBadge(count) {
+  try {
+    const size = 64;
+    const canvas = document.createElement('canvas'); canvas.width = size; canvas.height = size;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#0d1626'; ctx.beginPath(); ctx.arc(size / 2, size / 2, size / 2, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#6ddbd0'; ctx.font = 'bold 20px sans-serif'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('IA', size / 2, size / 2);
+    if (count > 0) {
+      ctx.fillStyle = '#ff6b6b'; ctx.beginPath(); ctx.arc(size - 15, 15, 15, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#fff'; ctx.font = 'bold 18px sans-serif';
+      ctx.fillText(count > 9 ? '9+' : String(count), size - 15, 16);
+    }
+    let link = document.querySelector('link[rel="icon"]');
+    if (!link) { link = document.createElement('link'); link.rel = 'icon'; document.head.append(link); }
+    link.href = canvas.toDataURL('image/png');
+  } catch { /* canvas/favicon manipulation unsupported, no in-app count still shown via bell */ }
+}
+
+function updateBadges(total) {
+  document.title = titleWithBadge(baseTitle, total);
+  setFaviconBadge(total);
+  if (navigator.setAppBadge) { if (total > 0) navigator.setAppBadge(total).catch(() => {}); else navigator.clearAppBadge?.().catch(() => {}); }
+  const countNode = byId('notif-count');
+  countNode.textContent = total > 9 ? '9+' : String(total);
+  countNode.classList.toggle('hidden', total <= 0);
 }
 
 // In-app Yes/No confirmation replacing window.confirm's non-localizable
@@ -378,32 +423,69 @@ function renderNodes(state) {
   }
 }
 
-function renderConversation(chat) {
-  const root = byId('conversation'); root.replaceChildren();
+function messageBubble(msg) {
+  const bubble = document.createElement('div');
+  bubble.className = `message-bubble role-${msg.role} kind-${msg.kind}`;
+  const label = document.createElement('small');
+  label.textContent = `${messageRoleLabel(msg.role)} · ${new Date(msg.createdAt).toLocaleString('ko-KR')}`;
+  if (msg.kind !== 'progress') {
+    const tag = document.createElement('span'); tag.className = 'message-kind-tag'; tag.textContent = messageKindLabel(msg.kind);
+    label.append(tag);
+  }
+  const text = document.createElement('p'); text.textContent = msg.text;
+  bubble.append(label, text);
+  return bubble;
+}
+
+function renderConversation(chat, forceScroll = false) {
+  const root = byId('conversation');
+  const nearBottom = root.scrollHeight - root.scrollTop - root.clientHeight < 80;
+  root.replaceChildren();
   if (!chat.turns.length) { root.textContent = '이 채팅의 첫 요청을 입력하세요.'; return; }
+  const messages = chat.messages ?? [];
   for (const turn of chat.turns) {
     const user = document.createElement('div'); user.className = 'turn-card user';
     const label = document.createElement('small'); label.textContent = `나 · ${new Date(turn.createdAt).toLocaleString('ko-KR')}`;
     const text = document.createElement('p'); text.textContent = turn.goal;
     user.append(label, text); root.append(user);
-    const answer = document.createElement('div'); answer.className = 'turn-card assistant';
-    const meta = document.createElement('small'); meta.textContent = `HEAD · ${statusText(turn.status, turn.queuePosition) || turn.status}`;
-    answer.append(meta);
-    if (turn.summary) {
-      // hasFinalAnswer is only ever true for a genuinely completed run that
-      // wrote result.finalAnswer; everything else (legacy summary, errors,
-      // in-progress/failed runs) is labeled so it is never mistaken for one.
+
+    const turnMessages = messagesForRun(messages, turn.runId);
+    for (const msg of turnMessages) {
+      if (msg.role === 'user' && msg.kind === 'progress' && msg.text === turn.goal) continue; // the initial goal itself, already shown above
+      root.append(messageBubble(msg));
+    }
+
+    // Legacy pre-v0.6 chats (or any turn whose final answer never became a
+    // 'result' chat message) still show the old single summary box, but a
+    // genuine result message always takes priority to avoid showing the
+    // final answer twice.
+    if (turn.summary && !hasResultMessage(messages, turn.runId)) {
+      const answer = document.createElement('div'); answer.className = 'turn-card assistant';
+      const meta = document.createElement('small'); meta.textContent = `HEAD · ${statusText(turn.status, turn.queuePosition) || turn.status}`;
+      answer.append(meta);
       const box = document.createElement('div'); box.className = `head-answer${turn.hasFinalAnswer ? '' : ' legacy'}`;
-      const label = document.createElement('span'); label.className = 'head-answer-label';
-      label.textContent = turn.hasFinalAnswer ? 'HEAD 최종 답변' : '결과 요약 (이전 버전 기록)';
-      const text = document.createElement('p'); text.textContent = turn.summary;
-      box.append(label, text); answer.append(box);
-    } else {
+      const boxLabel = document.createElement('span'); boxLabel.className = 'head-answer-label';
+      boxLabel.textContent = turn.hasFinalAnswer ? 'HEAD 최종 답변' : '결과 요약 (이전 버전 기록)';
+      const boxText = document.createElement('p'); boxText.textContent = turn.summary;
+      box.append(boxLabel, boxText); answer.append(box);
+      if (turn.outputFiles?.length) {
+        const links = document.createElement('div'); links.className = 'turn-output-links';
+        for (const file of turn.outputFiles) {
+          const link = document.createElement('a');
+          link.href = `/api/runs/${encodeURIComponent(turn.runId)}/files/${encodeURIComponent(file.path)}`;
+          link.textContent = `↓ ${file.path}`;
+          links.append(link);
+        }
+        answer.append(links);
+      }
+      root.append(answer);
+    } else if (!turnMessages.length && !turn.summary) {
+      const answer = document.createElement('div'); answer.className = 'turn-card assistant';
+      const meta = document.createElement('small'); meta.textContent = `HEAD · ${statusText(turn.status, turn.queuePosition) || turn.status}`;
       const placeholder = document.createElement('p');
       placeholder.textContent = turn.error || (['queued', 'running'].includes(turn.status) ? '작업 중입니다. 완료되면 여기에 HEAD 최종 답변이 표시됩니다.' : '아직 최종 답변이 없습니다.');
-      answer.append(placeholder);
-    }
-    if (turn.outputFiles?.length) {
+      answer.append(meta, placeholder); root.append(answer);
+    } else if (turn.outputFiles?.length && hasResultMessage(messages, turn.runId)) {
       const links = document.createElement('div'); links.className = 'turn-output-links';
       for (const file of turn.outputFiles) {
         const link = document.createElement('a');
@@ -411,22 +493,30 @@ function renderConversation(chat) {
         link.textContent = `↓ ${file.path}`;
         links.append(link);
       }
-      answer.append(links);
+      root.append(links);
     }
+
     const open = document.createElement('button'); open.type = 'button'; open.textContent = '진행 기록·결과 보기';
     open.addEventListener('click', async () => { currentRunId = turn.runId; await poll(); selectTab('events'); });
-    answer.append(open); root.append(answer);
+    root.append(open);
   }
-  root.scrollTop = root.scrollHeight;
+  if (forceScroll || nearBottom) root.scrollTop = root.scrollHeight;
 }
 
 function chatCard(chat) {
   const button = document.createElement('button'); button.type = 'button'; button.className = 'chat-card';
   button.classList.toggle('active', chat.id === currentChat?.id);
-  const title = document.createElement('strong'); title.textContent = chat.title;
+  const titleRow = document.createElement('div'); titleRow.style.display = 'flex'; titleRow.style.alignItems = 'center'; titleRow.style.gap = '6px';
+  const title = document.createElement('strong'); title.textContent = chat.title; title.style.margin = '0';
+  titleRow.append(title);
+  if (chat.unreadCount > 0) {
+    const badge = document.createElement('span'); badge.className = 'notif-count'; badge.style.position = 'static';
+    badge.textContent = chat.unreadCount > 9 ? '9+' : String(chat.unreadCount);
+    titleRow.append(badge);
+  }
   const detail = document.createElement('small');
   detail.textContent = `${chat.turns}개 요청${chat.status ? ` · ${statusText(chat.status, chat.queuePosition)}` : ''}`;
-  button.append(title, detail);
+  button.append(titleRow, detail);
   button.addEventListener('click', () => selectChat(chat.id));
   return button;
 }
@@ -600,6 +690,58 @@ function resetComposer() {
   applyPinsToUi({});
   byId('rounds').value = byId('rounds').defaultValue;
   byId('round-value').textContent = `${byId('rounds').value}회`;
+  applyReplyMode(false);
+  applyMidrunMode(false);
+}
+
+// Locks the same workflow/rounds/role-pin/attachment controls reply mode
+// locks, but never touches the goal textarea's current value: a new-run
+// draft already being typed when a queued/earlier turn's note is sent must
+// survive, and the composer must never be reset to a "reply" layout while a
+// midrun note is in flight.
+function lockComposerControls(active) {
+  byId('workflow').disabled = active;
+  byId('rounds').disabled = active;
+  byId('role-panel').classList.toggle('hidden', active);
+  byId('attach-files').disabled = active;
+  byId('attach-files').closest('.attachments-row').classList.toggle('hidden', active);
+  for (const key of ROLE_PIN_KEYS) {
+    byId(`pin-${key}-provider`).disabled = active || byId(`pin-${key}-provider`).disabled;
+  }
+}
+
+// Reply mode (latest run is awaiting_user/legacy needs_review): the composer
+// only ever submits {goal, externalTransfer} to continueChatRun, so workflow,
+// role pins, rounds and attachments must be visibly disabled rather than
+// just ignored, and restored the moment a new turn is possible again.
+function applyReplyMode(active) {
+  replyMode = active;
+  byId('control').classList.toggle('reply-mode', active);
+  byId('reply-banner').classList.toggle('hidden', !active);
+  byId('goal-label-text').textContent = active ? 'HEAD에게 답변' : '목표';
+  byId('start').textContent = active ? '↩ 답변 보내기' : '▶ 실행 시작';
+  lockComposerControls(active);
+  syncTransferVisibility();
+  if (!active) updateWorkflowRoleAvailability();
+}
+
+// Midrun mode (latest run is still queued/running on the SAME run): the
+// composer submits {goal, externalTransfer} as a bounded midrun note instead
+// of starting a new turn or replying to awaiting_user, so it locks the same
+// controls as reply mode but keeps the "목표" label and never shows the
+// reply banner, so the two modes stay visibly distinct.
+function applyMidrunMode(active) {
+  midrunMode = active;
+  byId('control').classList.toggle('midrun-mode', active);
+  byId('midrun-banner').classList.toggle('hidden', !active);
+  // Only ever sets the button label when turning ON: applyReplyMode (always
+  // called first, see selectChat/poll/resetComposer) already set the correct
+  // label for the "new run" and "reply" cases, and this must never clobber
+  // that when midrun mode itself is inactive.
+  if (active) byId('start').textContent = '추가 지시 보내기';
+  lockComposerControls(active);
+  syncTransferVisibility();
+  if (!active) updateWorkflowRoleAvailability();
 }
 
 async function selectChat(id) {
@@ -609,23 +751,42 @@ async function selectChat(id) {
     currentRunId = chat.turns.at(-1)?.runId ?? null;
     currentState = null;
     byId('current-chat-label').textContent = `${chat.title} · ${chat.workspaceRoot}${chat.readOnly ? ' · 읽기 전용' : ' · 결과 반영'}`;
-    renderConversation(chat);
+    renderConversation(chat, true);
     await loadAttachments();
     if (currentRunId) {
       await poll();
       if (currentState) {
-        // Restore what the user actually pinned on the latest turn, not the
-        // HEAD-resolved roles, so re-opening a chat never mistakes an
-        // auto-routed choice for a user pin.
-        byId('workflow').value = currentState.request.workflow;
-        applyPinsToUi(currentState.request.pins ?? {});
-        byId('rounds').value = currentState.request.rounds;
-        byId('round-value').textContent = `${currentState.request.rounds}회`;
+        const mode = composerModeFor(currentState.status);
+        if (mode === 'new') {
+          // Restore what the user actually pinned on the latest turn, not the
+          // HEAD-resolved roles, so re-opening a chat never mistakes an
+          // auto-routed choice for a user pin.
+          byId('workflow').value = currentState.request.workflow;
+          applyPinsToUi(currentState.request.pins ?? {});
+          byId('rounds').value = currentState.request.rounds;
+          byId('round-value').textContent = `${currentState.request.rounds}회`;
+        }
+        applyReplyMode(mode === 'reply');
+        applyMidrunMode(mode === 'midrun');
       }
     } else { resetComposer(); renderNodes(null); byId('start').disabled = false; byId('selected-files-line').textContent = ''; }
     renderWorkflowExplain();
+    await markChatMessagesRead(chat);
     await loadProjects();
+    await loadNotifications();
   } catch (error) { message(error.message); }
+}
+
+// Marks only the messages currently displayed (the chat just opened/focused)
+// as read, never messages arriving later while the user is elsewhere.
+async function markChatMessagesRead(chat) {
+  if (!(document.hasFocus() && document.visibilityState === 'visible')) return;
+  const unreadIds = (chat.messages ?? []).filter(m => !m.readAt).map(m => m.id);
+  if (!unreadIds.length) return;
+  try {
+    const updated = await request(`/api/chats/${chat.id}/read`, { method: 'POST', body: JSON.stringify({ messageIds: unreadIds }) });
+    if (currentChat?.id === chat.id) { currentChat = updated; renderConversation(updated); }
+  } catch { /* best effort */ }
 }
 
 function renderEvents(events = []) {
@@ -677,7 +838,7 @@ function renderState(state) {
   byId('elapsed').textContent = `${String(Math.floor(seconds / 60)).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   byId('stop').disabled = !['running', 'queued'].includes(state.status);
   byId('resume').disabled = !['failed', 'stopped', 'interrupted'].includes(state.status);
-  byId('start').disabled = ['queued', 'running'].includes(state.status);
+  byId('start').disabled = false;
   const selectedLine = byId('selected-files-line');
   selectedLine.textContent = !state.selectedFiles ? ''
     : state.selectedFiles.length ? `HEAD가 선택한 파일: ${state.selectedFiles.join(', ')}` : 'HEAD가 선택한 파일: 없음 (관련 파일 없음)';
@@ -690,10 +851,21 @@ async function poll() {
     const previousStatus = currentState?.status;
     const state = await request(`/api/runs/${encodeURIComponent(currentRunId)}`);
     renderState(state);
-    if (previousStatus && previousStatus !== state.status && currentChat) {
-      currentChat = await request(`/api/chats/${currentChat.id}`);
-      renderConversation(currentChat);
-      loadProjects();
+    if (currentChat) {
+      // Refresh chat messages every tick (not only on status change) so HEAD's
+      // per-issue progress/decision messages appear live while a run is
+      // active, without ever touching the user's in-progress typed reply.
+      const updated = await request(`/api/chats/${currentChat.id}`);
+      const freshAlertable = newAlertableMessages(updated.messages ?? [], alertedMessageIds);
+      for (const m of freshAlertable) { alertedMessageIds.add(m.id); if (document.hasFocus()) toast(`새 ${messageKindLabel(m.kind)} 알림이 도착했습니다.`); }
+      currentChat = updated;
+      renderConversation(updated);
+      if (previousStatus && previousStatus !== state.status) {
+        const mode = composerModeFor(state.status);
+        applyReplyMode(mode === 'reply');
+        applyMidrunMode(mode === 'midrun');
+        loadProjects();
+      }
     }
   } catch (error) { message(error.message); }
 }
@@ -721,19 +893,28 @@ form.addEventListener('submit', async event => {
     message('현재 작업 폴더로 새 채팅을 먼저 만드세요.'); return;
   }
   try {
-    const body = { goal: byId('goal').value, workflow: byId('workflow').value, pins: buildPins(),
-      rounds: Number(byId('rounds').value), attachmentIds: pendingAttachments.map(item => item.id),
-      mock: byId('mock').checked, externalTransfer: byId('transfer').checked };
+    // Reply mode and midrun mode both send ONLY {goal, externalTransfer} to
+    // the same run (continuation or a midrun note, respectively): never
+    // workflow/pins/rounds/attachments, and never a new run id.
+    const body = (replyMode || midrunMode)
+      ? { goal: byId('goal').value, externalTransfer: byId('transfer').checked }
+      : { goal: byId('goal').value, workflow: byId('workflow').value, pins: buildPins(),
+        rounds: Number(byId('rounds').value), attachmentIds: pendingAttachments.map(item => item.id),
+        mock: byId('mock').checked, externalTransfer: byId('transfer').checked };
+    const wasReply = replyMode;
+    const wasMidrun = midrunMode;
     const result = await request(`/api/chats/${currentChat.id}/messages`, { method: 'POST', body: JSON.stringify(body) });
     currentRunId = result.id;
     byId('goal').value = '';
     byId('transfer').checked = false;
-    pendingAttachments = []; renderAttachments();
+    if (!wasReply && !wasMidrun) { pendingAttachments = []; renderAttachments(); }
     await selectChat(currentChat.id);
     selectTab('events');
-    const started = body.mock ? '모의 실행을 시작했습니다.' : 'HEAD가 선택한 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.';
+    const started = wasReply ? 'HEAD에게 답변을 보냈습니다. 같은 작업을 이어갑니다.'
+      : wasMidrun ? '새 지시를 보냈습니다. 작업이 계속 진행되며 다음 단계에 반영됩니다.'
+      : (body.mock ? '모의 실행을 시작했습니다.' : 'HEAD가 선택한 자료와 채팅 요약을 AI 서비스에 보내는 작업을 시작했습니다.');
     const queued = '같은 프로젝트나 동시 실행 한도 때문에 대기열에 추가되었습니다. 순서대로 자동 실행됩니다.';
-    message(result.status === 'queued' ? queued : started, true);
+    message(result.status === 'queued' && !wasMidrun ? queued : started, true);
   } catch (error) { message(error.message); }
 });
 
@@ -756,13 +937,18 @@ byId('rounds').addEventListener('input', () => { byId('round-value').textContent
 // this must hold after first load, health polling, reconnect, and chat
 // switching -- never just set once and left stale by an unrelated refresh.
 function syncTransferVisibility() {
-  byId('transfer-line').classList.toggle('hidden', transferLineHidden(byId('mock').checked));
+  const lockedMode = replyMode || midrunMode;
+  const mockChecked = lockedMode ? Boolean(currentState?.request?.mock) : byId('mock').checked;
+  byId('transfer-line').classList.toggle('hidden', transferLineHidden(mockChecked));
+  byId('mock').closest('.checkline').classList.toggle('hidden', lockedMode);
 }
 byId('mock').addEventListener('change', () => {
   syncTransferVisibility();
   byId('transfer').checked = false;
 });
 for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => selectTab(tab.dataset.tab));
+
+window.addEventListener('focus', () => { if (currentChat) markChatMessagesRead(currentChat); });
 
 byId('attach-files').addEventListener('click', () => byId('attachment-input').click());
 byId('attachment-input').addEventListener('change', async event => {
@@ -786,6 +972,48 @@ for (const dragEvent of ['dragleave', 'drop']) {
 }
 byId('goal').addEventListener('drop', async event => {
   for (const file of [...(event.dataTransfer?.files ?? [])]) await uploadAttachment(file);
+});
+
+// --- Notifications bell ------------------------------------------------
+
+function notificationItem(chatId, item) {
+  const button = document.createElement('button'); button.type = 'button'; button.className = 'notif-item'; button.setAttribute('role', 'menuitem');
+  const title = document.createElement('strong'); title.textContent = item.title; // generic kind label only, never message text
+  const detail = document.createElement('small'); detail.textContent = new Date(item.createdAt).toLocaleString('ko-KR');
+  button.append(title, detail);
+  button.addEventListener('click', async () => {
+    closeNotifPanel();
+    await selectChat(chatId);
+  });
+  return button;
+}
+
+function renderNotifications(data) {
+  updateBadges(data.total);
+  const list = byId('notif-list'); list.replaceChildren();
+  if (!data.chats.length) { list.innerHTML = '<p class="empty">새 알림이 없습니다.</p>'; return; }
+  for (const chatEntry of data.chats) for (const item of chatEntry.messages) list.append(notificationItem(chatEntry.chatId, item));
+}
+
+async function loadNotifications() {
+  try { renderNotifications(await request('/api/notifications')); }
+  catch { /* best effort: bell just keeps its last known state */ }
+}
+
+function closeNotifPanel() {
+  byId('notif-panel').classList.add('hidden');
+  byId('notif-bell').setAttribute('aria-expanded', 'false');
+}
+
+byId('notif-bell').addEventListener('click', () => {
+  const panel = byId('notif-panel');
+  const opening = panel.classList.contains('hidden');
+  panel.classList.toggle('hidden', !opening);
+  byId('notif-bell').setAttribute('aria-expanded', String(opening));
+});
+document.addEventListener('click', event => {
+  const wrap = document.querySelector('.notif-bell-wrap');
+  if (!wrap.contains(event.target)) closeNotifPanel();
 });
 
 async function refreshHealth(firstLoad = false) {
@@ -831,6 +1059,7 @@ async function initialize() {
   try {
     await loadProjects();
     await loadLegacyRuns();
+    await loadNotifications();
     const chats = await request('/api/chats');
     if (chats.chats.length) await selectChat(chats.chats[0].id);
   } catch (error) { message(error.message); }
@@ -840,6 +1069,7 @@ async function initialize() {
 setInterval(poll, 2000);
 setInterval(loadProjects, 15000);
 setInterval(loadLegacyRuns, 30000);
+setInterval(loadNotifications, 4000);
 // Keep polling regardless of current connection state, so a server failure
 // after a successful connection is detected and reflected, not just outages
 // before the first successful connection.

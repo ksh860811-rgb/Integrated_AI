@@ -45,6 +45,16 @@ test('maxGoalChars is configurable: the default is 16000, but an explicit lower 
   assert.equal(validateRequest(capped, { goal: '가'.repeat(4000), workflow: 'solo', mock: true, selectedFiles: [] }).goal.length, 4000);
 });
 
+test('rounds defaults to defaultRounds (or 3) when omitted, while an explicit selection up to maxRounds is honored', () => {
+  const config = fixture();
+  const base = { goal: '익명 예제 분석', workflow: 'solo', mock: true, selectedFiles: [] };
+  assert.equal(validateRequest(config, base).rounds, 3);
+  assert.equal(validateRequest(config, { ...base, rounds: 5 }).rounds, 5);
+  assert.throws(() => validateRequest(config, { ...base, rounds: 6 }), /왕복 횟수는 1~5회/);
+  const customDefault = { ...config, defaultRounds: 2 };
+  assert.equal(validateRequest(customDefault, base).rounds, 2);
+});
+
 test('model names cannot be interpreted as extra CLI flags', () => {
   const config = fixture();
   assert.throws(() => validateRequest(config, { goal: '익명 예제 분석', workflow: 'review', mock: true,

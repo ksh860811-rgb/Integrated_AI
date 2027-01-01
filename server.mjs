@@ -25,7 +25,7 @@ const attachments = new AttachmentStore(config.runsRoot, { maxAttachments: confi
   maxFileBytes: config.maxFileBytes, maxImageBytes: config.maxImageBytes ?? 8_000_000 });
 chats.migrate(projects, config);
 store.markInterrupted();
-const engine = new Engine(config, store);
+const engine = new Engine(config, store, chats);
 const scheduler = new Scheduler(engine, store, { maxConcurrent: config.maxConcurrentRuns ?? 2 });
 scheduler.resumeQueued();
 
@@ -73,6 +73,75 @@ async function readRaw(req, maxBytes) {
     chunks.push(chunk);
   }
   return Buffer.concat(chunks);
+}
+
+// Continues the same run (awaiting_user from the current engine, or a legacy
+// needs_review run) with the user's reply instead of creating a new run:
+// only a short text reply (and, for a live/non-mock run, a repeated external
+// transfer confirmation) are accepted, never a changed pin/workflow/role or
+// new attachments, so a "feedback" body can never silently alter the
+// original request.
+const CONTINUE_ALLOWED_KEYS = new Set(['goal', 'attachmentIds', 'externalTransfer']);
+
+// Sends a bounded text-only note into the SAME run while it is still
+// queued/running, without changing its status, workflow, pins, files, or
+// submitting a duplicate scheduler job: only appended to a bounded queue the
+// engine delivers into its next plan/proposal prompt.
+const MIDRUN_NOTE_ALLOWED_KEYS = new Set(['goal', 'externalTransfer']);
+function addMidrunNote(chatId, runId, state, body) {
+  if (!body || typeof body !== 'object') throw new Error('요청 형식이 올바르지 않습니다.');
+  for (const key of Object.keys(body)) {
+    if (!MIDRUN_NOTE_ALLOWED_KEYS.has(key)) throw new Error(`실행 중 지시에서는 ${key} 항목을 바꿀 수 없습니다.`);
+  }
+  const maxGoalChars = config.maxGoalChars ?? 16000;
+  if (typeof body.goal !== 'string') throw new Error('지시 내용이 올바르지 않습니다.');
+  const text = body.goal.trim();
+  if (!text || text.length > maxGoalChars) throw new Error(`지시는 1~${maxGoalChars}자로 입력하세요.`);
+  if (state.request.chatId !== chatId) throw new Error('채팅과 실행이 연결되어 있지 않습니다.');
+  if (!state.request.mock && body.externalTransfer !== true) {
+    throw new Error('실제 AI 호출 작업 중에 지시를 보내려면 외부 전송 확인이 필요합니다.');
+  }
+  // Re-read just before deciding: once the engine has started materializing its
+  // final output, a new note can no longer be safely folded into this run, so
+  // reject with a clear wait-and-resend error instead of silently dropping it.
+  const latest = store.read(runId);
+  if (latest.materializing) throw new Error('결과를 마무리하는 중입니다. 잠시 기다렸다가 다시 보내주세요.');
+  if (!['queued', 'running'].includes(latest.status)) throw new Error('이 작업은 더 이상 실행 중이 아닙니다.');
+  const note = store.addPendingNote(runId, text);
+  chats.addMessage(chatId, { runId, role: 'user', kind: 'progress', text });
+  chats.addMessage(chatId, { runId, role: 'system', kind: 'progress',
+    text: '새 지시를 받았습니다. 다음 단계에 반영합니다.', issueKey: `midrun_note_${note.id}_ack` });
+  return { id: runId, chatId, status: store.read(runId).status, noteId: note.id };
+}
+function continueChatRun(chatId, runId, state, body) {
+  if (!body || typeof body !== 'object') throw new Error('요청 형식이 올바르지 않습니다.');
+  for (const key of Object.keys(body)) {
+    if (!CONTINUE_ALLOWED_KEYS.has(key)) throw new Error(`이어가기 답장에서는 ${key} 항목을 바꿀 수 없습니다.`);
+  }
+  const maxGoalChars = config.maxGoalChars ?? 16000;
+  if (typeof body.goal !== 'string') throw new Error('답장 내용이 올바르지 않습니다.');
+  const text = body.goal.trim();
+  if (!text || text.length > maxGoalChars) throw new Error(`답장은 1~${maxGoalChars}자로 입력하세요.`);
+  if (body.attachmentIds !== undefined && !(Array.isArray(body.attachmentIds) && body.attachmentIds.length === 0)) {
+    throw new Error('이어가기 답장에는 첨부 파일을 추가할 수 없습니다.');
+  }
+  if (state.request.chatId !== chatId) throw new Error('채팅과 실행이 연결되어 있지 않습니다.');
+  if (!state.request.mock && body.externalTransfer !== true) {
+    throw new Error('실제 AI 호출 작업을 이어가려면 외부 전송 확인이 필요합니다.');
+  }
+  const updates = { continuationCycle: (state.continuationCycle ?? 0) + 1, userFeedback: text,
+    status: 'queued', stage: 'queued', error: null, pendingDecision: null };
+  if (state.status === 'needs_review' && !state.pendingIssues) {
+    const outcome = chats.legacyReviewOutcome(runId);
+    if (outcome) {
+      updates.pendingIssues = outcome.issues;
+      updates.lastProposalCheckpointKey = outcome.checkpointKey;
+    }
+  }
+  store.update(runId, updates);
+  chats.addMessage(chatId, { runId, role: 'user', kind: 'progress', text });
+  scheduler.submit(runId);
+  return { id: runId, chatId, status: store.read(runId).status };
 }
 
 const server = http.createServer(async (req, res) => {
@@ -124,7 +193,8 @@ const server = http.createServer(async (req, res) => {
           const latest = chat.turns.at(-1);
           const latestState = latest ? store.read(latest.runId) : null;
           return { id: chat.id, title: chat.title, updatedAt: chat.updatedAt, turns: chat.turns.length,
-            status: latestState?.status ?? null, queuePosition: latestState?.queuePosition ?? null };
+            status: latestState?.status ?? null, queuePosition: latestState?.queuePosition ?? null,
+            unreadCount: chats.unreadCount(chat) };
         }) })) });
     }
     if (req.method === 'POST' && pathname === '/api/projects') {
@@ -155,7 +225,10 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'GET' && pathname === '/api/chats') {
       return reply(res, 200, { chats: chats.list().map(chat => ({ id: chat.id, title: chat.title,
         projectId: chat.projectId ?? null, workspaceRoot: chat.workspaceRoot,
-        updatedAt: chat.updatedAt, turns: chat.turns.length })) });
+        updatedAt: chat.updatedAt, turns: chat.turns.length, unreadCount: chats.unreadCount(chat) })) });
+    }
+    if (req.method === 'GET' && pathname === '/api/notifications') {
+      return reply(res, 200, chats.notifications());
     }
     if (req.method === 'POST' && pathname === '/api/chats') {
       const body = await readJson(req);
@@ -182,17 +255,29 @@ const server = http.createServer(async (req, res) => {
       attachments.delete(id, attachmentId);
       return reply(res, 200, { ok: true });
     }
-    const chatMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages))?$/);
+    const chatMatch = pathname.match(/^\/api\/chats\/([a-f0-9-]{36})(?:\/(messages|read))?$/);
     if (chatMatch) {
       const id = chatMatch[1];
       if (req.method === 'GET' && !chatMatch[2]) return reply(res, 200, chats.view(id));
+      if (req.method === 'POST' && chatMatch[2] === 'read') {
+        const body = await readJson(req);
+        if (body.messageIds !== undefined && !Array.isArray(body.messageIds)) {
+          throw new Error('messageIds는 배열이어야 합니다.');
+        }
+        chats.markRead(id, Array.isArray(body.messageIds) ? body.messageIds : null);
+        return reply(res, 200, chats.view(id));
+      }
       if (req.method === 'POST' && chatMatch[2] === 'messages') {
         const chat = chats.read(id);
         const latest = chat.turns.at(-1);
-        if (latest && ['queued', 'running'].includes(store.read(latest.runId).status)) {
-          throw new Error('이 채팅의 이전 작업이 끝난 뒤 다음 요청을 보내세요.');
-        }
+        const latestState = latest ? store.read(latest.runId) : null;
         const body = await readJson(req);
+        if (latestState && ['queued', 'running'].includes(latestState.status)) {
+          return reply(res, 201, addMidrunNote(id, latest.runId, latestState, body));
+        }
+        if (latestState && ['awaiting_user', 'needs_review'].includes(latestState.status)) {
+          return reply(res, 201, continueChatRun(id, latest.runId, latestState, body));
+        }
         const attachmentIds = normalizeAttachmentIds(body.attachmentIds);
         const resolved = attachments.resolve(id, attachmentIds);
         const resolvedAttachments = { documents: resolved.filter(item => item.kind === 'document'),

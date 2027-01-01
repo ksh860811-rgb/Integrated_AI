@@ -47,3 +47,36 @@
 .attachment-chip{display:flex;align-items:center;gap:6px;border:1px solid #3b536c;background:#17283a;color:#d9ebf5;border-radius:20px;padding:5px 6px 5px 11px;font-size:11px;overflow-wrap:anywhere}
 .attachment-chip button{border:0;background:none;color:#ffae82;font-size:14px;line-height:1;cursor:pointer;padding:0 4px}
 .control textarea.drag-active{outline:2px dashed #6ddbd0;outline-offset:2px}
+
+.notif-bell-wrap{position:relative;display:inline-block}
+.notif-bell{position:relative;background:none;border:1px solid #3b536c;border-radius:9px;color:#e8eef8;font-size:15px;padding:6px 9px;cursor:pointer;line-height:1}
+.notif-bell:hover{border-color:#8ac2d4}
+.notif-count{position:absolute;top:-6px;right:-6px;min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:#ff6b6b;color:#fff;font-size:10px;font-weight:700;line-height:16px;text-align:center}
+.notif-panel{position:absolute;right:0;top:calc(100% + 8px);width:300px;max-height:360px;overflow:auto;background:#0d1626;border:1px solid #3b536c;border-radius:12px;padding:10px;z-index:20;box-shadow:0 10px 30px #00000066}
+.notif-panel-heading{font-size:11px;letter-spacing:.05em;color:var(--muted);text-transform:uppercase;margin-bottom:8px}
+.notif-list{display:grid;gap:6px}
+.notif-item{width:100%;text-align:left;border:1px solid #2d3c52;background:#111e2e;color:#e1effb;border-radius:9px;padding:8px 9px;cursor:pointer}
+.notif-item:hover{border-color:#6ddbd0}
+.notif-item strong{display:block;font-size:11px}
+.notif-item small{display:block;color:var(--muted);font-size:10px;margin-top:3px}
+
+.message-bubble{border:1px solid #29374d;border-radius:10px;padding:9px 11px;margin-bottom:8px;background:#132237;white-space:pre-wrap;overflow-wrap:anywhere}
+.message-bubble:last-child{margin-bottom:0}
+.message-bubble small{display:block;color:var(--muted);margin-bottom:5px;font-size:10px}
+.message-bubble p{margin:0;font-size:12px;line-height:1.5}
+.message-bubble.role-user{border-color:#3d6174}
+.message-bubble.role-head{background:#142d2e;border-color:#356261}
+.message-bubble.role-reviewer{background:#1c1f33;border-color:#4b4f7a}
+.message-bubble.role-system{background:#241a1a;border-color:#6a4a4a}
+.message-bubble.kind-issue{border-left:3px solid #ffae82}
+.message-bubble.kind-decision{border-left:3px solid #ffd27a}
+.message-bubble.kind-error{border-left:3px solid #ff6b6b}
+.message-bubble.kind-result{border-left:3px solid #8ce3cd}
+.message-bubble .message-kind-tag{display:inline-block;font-size:9px;letter-spacing:.04em;text-transform:uppercase;color:#9cebe0;margin-left:6px}
+.turn-card.user + .message-bubble{margin-top:-2px}
+.reply-banner{border:1px solid #ffd27a;background:#2a2412;color:#ffe3a3;border-radius:9px;padding:9px 11px;font-size:12px;margin:0 0 4px}
+.control.reply-mode select:disabled,.control.reply-mode input:disabled,.control.reply-mode button:disabled{opacity:.45}
+.control.midrun-mode select:disabled,.control.midrun-mode input:disabled,.control.midrun-mode button:disabled{opacity:.45}
+
+.toast-stack{position:fixed;right:16px;bottom:16px;display:grid;gap:8px;z-index:40}
+.toast{border:1px solid #356261;background:#0f2223;color:#e8eef8;border-radius:10px;padding:10px 14px;font-size:12px;box-shadow:0 8px 24px #00000066;max-width:320px}

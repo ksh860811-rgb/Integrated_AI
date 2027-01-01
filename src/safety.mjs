@@ -257,7 +257,7 @@ export function validateRequest(config, body, attachments = { documents: [], ima
     }
   }
 
-  const rounds = Number(body.rounds ?? config.maxRounds);
+  const rounds = Number(body.rounds ?? config.defaultRounds ?? 3);
   if (!Number.isInteger(rounds) || rounds < 1 || rounds > config.maxRounds) throw new Error(`왕복 횟수는 1~${config.maxRounds}회입니다.`);
   const externalTransfer = body.externalTransfer === true;
   if (!mock && !externalTransfer) throw new Error('실제 AI 호출 전 외부 전송 확인이 필요합니다.');

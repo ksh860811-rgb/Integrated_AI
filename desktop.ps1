@@ -90,6 +90,22 @@ try {
         }
     }
 
+    try {
+        $trayScript = Join-Path $projectRoot 'notification-tray.ps1'
+        $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
+        if ((Test-Path -LiteralPath $trayScript -PathType Leaf) -and (Test-Path -LiteralPath $windowsPowerShell -PathType Leaf)) {
+            $trayArguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -STA -File `"$trayScript`" -Port $($config.port) -ProjectRoot `"$projectRoot`""
+            Start-Process -FilePath $windowsPowerShell -ArgumentList $trayArguments -WindowStyle Hidden | Out-Null
+        }
+    } catch {
+        try {
+            $trayLogDirectory = Join-Path $projectRoot 'runs\_desktop_logs'
+            New-Item -ItemType Directory -Path $trayLogDirectory -Force | Out-Null
+            $trayLogFile = Join-Path $trayLogDirectory ('tray_launch_' + [DateTime]::UtcNow.ToString('yyyyMMdd') + '.log')
+            Add-Content -LiteralPath $trayLogFile -Value "[$([DateTime]::UtcNow.ToString('o'))] 알림 트레이 헬퍼 시작 실패: $($_.Exception.Message)" -Encoding UTF8
+        } catch { }
+    }
+
     $profileDirectory = Join-Path $projectRoot '.desktop-profile'
     New-Item -ItemType Directory -Path $profileDirectory -Force | Out-Null
     $edgeArgs = @("--app=$address", "--user-data-dir=`"$profileDirectory`"", '--no-first-run', '--disable-background-mode')

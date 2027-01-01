@@ -86,6 +86,48 @@ export class RunStore {
     return state;
   }
 
+  // Bounded midrun-note queue: at most MAX_PENDING_NOTES undelivered notes per
+  // run, so a user spamming the composer during a long run can never grow
+  // state.json unboundedly or force an unbounded prompt addition later.
+  static MAX_PENDING_NOTES = 5;
+
+  // Delivered notes are only kept for recent history/debugging, never for replay, so they're
+  // pruned independently of the undelivered cap above: every undelivered note is always kept
+  // (up to MAX_PENDING_NOTES), but only the most recent MAX_DELIVERED_NOTES delivered ones
+  // survive, so state.json can't grow unboundedly over a long-running/resumed chat.
+  static MAX_DELIVERED_NOTES = 20;
+
+  pruneDeliveredNotes(notes) {
+    const deliveredCount = notes.filter(note => note.delivered).length;
+    let drop = Math.max(0, deliveredCount - RunStore.MAX_DELIVERED_NOTES);
+    return notes.filter(note => {
+      if (!note.delivered) return true;
+      if (drop > 0) { drop -= 1; return false; }
+      return true;
+    });
+  }
+
+  addPendingNote(id, text) {
+    const state = this.read(id);
+    const notes = state.pendingNotes ?? [];
+    if (notes.filter(note => !note.delivered).length >= RunStore.MAX_PENDING_NOTES) {
+      throw new Error(`대기 중인 지시가 너무 많습니다. 최대 ${RunStore.MAX_PENDING_NOTES}개까지 반영될 때까지 기다린 뒤 다시 보내세요.`);
+    }
+    const note = { id: crypto.randomUUID(), text, delivered: false, createdAt: new Date().toISOString() };
+    state.pendingNotes = [...notes, note];
+    this.write(state);
+    return note;
+  }
+
+  markNotesDelivered(id, noteIds) {
+    const state = this.read(id);
+    const idSet = new Set(noteIds);
+    const updated = (state.pendingNotes ?? []).map(note => idSet.has(note.id) ? { ...note, delivered: true } : note);
+    state.pendingNotes = this.pruneDeliveredNotes(updated);
+    this.write(state);
+    return state;
+  }
+
   event(id, { kind = 'info', stage = '', provider = '', message = '', details = '' }) {
     const event = { at: new Date().toISOString(), kind, stage, provider, message, details };
     fs.appendFileSync(path.join(this.directory(id), 'events.jsonl'), `${JSON.stringify(event)}\n`, 'utf8');

@@ -150,6 +150,73 @@ export function isDeleteConfirmed(dialogReturnValue) {
   return dialogReturnValue === 'yes';
 }
 
+// Statuses for which the latest turn is paused waiting for the user's reply
+// on the SAME run, rather than ready to accept a brand-new request.
+const REPLY_STATUSES = new Set(['awaiting_user', 'needs_review']);
+export function isReplyStatus(status) {
+  return REPLY_STATUSES.has(status);
+}
+
+// Statuses for which the latest turn is still queued/running on the SAME run:
+// a bounded text-only "midrun note" can be sent to it, distinct from a reply
+// to an awaiting_user/needs_review turn and from starting a brand-new turn.
+const MIDRUN_STATUSES = new Set(['queued', 'running']);
+export function isMidrunStatus(status) {
+  return MIDRUN_STATUSES.has(status);
+}
+
+// Single source of truth for which of the three composer modes applies to the
+// latest turn's status, so the button label/lock state and the submit
+// handler's request body can never drift out of sync with each other.
+export function composerModeFor(status) {
+  if (isReplyStatus(status)) return 'reply';
+  if (isMidrunStatus(status)) return 'midrun';
+  return 'new';
+}
+
+// Chat-message kinds that should raise a (non-repeating) in-app alert.
+const ALERT_KINDS = new Set(['issue', 'decision', 'result', 'error']);
+export function isAlertableMessage(message) {
+  return Boolean(message) && ALERT_KINDS.has(message.kind);
+}
+
+// Given the full chat.messages list and a set of message ids already
+// alerted for, returns the ones that still need an alert, oldest first, so
+// a restored/rebuilt chat view never re-alerts for something already shown.
+export function newAlertableMessages(messages = [], alertedIds = new Set()) {
+  return messages.filter(message => isAlertableMessage(message) && !alertedIds.has(message.id));
+}
+
+// Messages belonging to one turn's run, oldest first (createdAt is ISO so
+// plain string comparison sorts chronologically).
+export function messagesForRun(messages = [], runId) {
+  return messages.filter(message => message.runId === runId).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+}
+
+// True when at least one 'result' message exists for a run: the legacy
+// turn.summary box must then be suppressed to avoid showing the same final
+// answer twice.
+export function hasResultMessage(messages = [], runId) {
+  return messages.some(message => message.runId === runId && message.kind === 'result');
+}
+
+// Display label for a chat message bubble.
+const MESSAGE_ROLE_LABELS = { user: '나', head: 'HEAD', reviewer: '검토자', system: '시스템' };
+export function messageRoleLabel(role) {
+  return MESSAGE_ROLE_LABELS[role] ?? role;
+}
+
+const MESSAGE_KIND_LABELS = { progress: '진행', issue: '의견', decision: '결정 필요', result: '결과', error: '오류' };
+export function messageKindLabel(kind) {
+  return MESSAGE_KIND_LABELS[kind] ?? kind;
+}
+
+// document.title prefix showing the unread notification total; no prefix at all
+// (not even "0 ·") once the count is back to zero.
+export function titleWithBadge(baseTitle, total) {
+  return total > 0 ? `(${total}) ${baseTitle}` : baseTitle;
+}
+
 // Concise explanation of HEAD's workflow decision for the composer, shown
 // after a plan resolves; falls back to a pre-run description of the
 // currently selected workflow.

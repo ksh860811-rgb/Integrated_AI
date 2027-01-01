@@ -10,7 +10,18 @@
 <body>
   <header class="topbar">
     <div class="brand"><span class="brand-mark">◆</span><div><strong>INTEGRATED AI</strong><small>WORKBENCH</small></div></div>
-    <div class="top-right"><span id="connection" class="connection">연결 확인 중</span><span class="local-pill">LOCAL · 127.0.0.1</span></div>
+    <div class="top-right">
+      <div class="notif-bell-wrap">
+        <button id="notif-bell" class="notif-bell" type="button" aria-haspopup="true" aria-expanded="false" aria-label="알림">
+          🔔<span id="notif-count" class="notif-count hidden">0</span>
+        </button>
+        <div id="notif-panel" class="notif-panel hidden" role="menu" aria-label="알림 목록">
+          <div class="notif-panel-heading">알림</div>
+          <div id="notif-list" class="notif-list"><p class="empty">새 알림이 없습니다.</p></div>
+        </div>
+      </div>
+      <span id="connection" class="connection">연결 확인 중</span><span class="local-pill">LOCAL · 127.0.0.1</span>
+    </div>
   </header>
   <main class="layout">
     <aside class="chat-sidebar panel">
@@ -32,7 +43,7 @@
       <p class="muted auto-file-note">채팅에 연결된 실행은 위 프로젝트 목록에서 해당 채팅을 여세요. 아래는 채팅이 없던 이전 방식의 실행 기록입니다.</p>
       <div id="legacy-list" class="chat-list"><p class="empty">이전 기록을 읽는 중...</p></div>
     </aside>
-    <aside class="control panel">
+    <aside id="control" class="control panel">
       <div class="panel-heading"><span class="eyebrow">CURRENT CHAT</span><h1>작업 요청</h1><p id="current-chat-label">새 채팅을 만들거나 이전 채팅을 선택하세요.</p></div>
       <div id="conversation" class="conversation"><p class="empty">이 채팅의 요청과 결과가 여기에 표시됩니다.</p></div>
       <form id="run-form">
@@ -52,12 +63,15 @@
           <div id="role-pins" class="role-pins"></div>
           <p id="role-pin-warning" class="role-pin-warning hidden"></p>
         </details>
-        <label>목표
+        <p id="reply-banner" class="reply-banner hidden">HEAD가 사용자의 답변을 기다리고 있습니다. 아래에 답변을 입력하면 같은 작업을 이어갑니다.</p>
+        <p id="midrun-banner" class="reply-banner hidden">작업이 진행 중입니다. 아래에 새 지시를 입력해 같은 작업에 바로 전달할 수 있습니다.</p>
+        <label id="goal-label"><span id="goal-label-text">목표</span>
           <textarea id="goal" rows="8" maxlength="16000" placeholder="이 채팅에서 수행할 작업을 입력하세요. Windows 절대경로(D:\...)를 적으면 HEAD가 그 폴더에서 읽기 전용 참고 자료를 찾습니다. 작업 방식과 결과 형식은 기본적으로 HEAD가 요청 내용과 선택 파일을 보고 판단합니다."></textarea>
         </label>
-        <label>최대 검토 왕복 <span id="round-value">5회</span>
-          <input id="rounds" type="range" min="1" max="5" value="5">
+        <label>최대 검토 왕복 <span id="round-value">3회</span>
+          <input id="rounds" type="range" min="1" max="5" value="3">
         </label>
+        <p class="muted auto-file-note">여기서 정하는 횟수는 HEAD가 한 번의 자동 검토 주기 안에서 왕복하는 최대 횟수입니다. 이 횟수를 넘기면 HEAD가 의견을 정리해 사용자에게 답변을 요청하며, 사용자가 답하면 같은 작업이 다음 주기로 이어집니다.</p>
         <div class="section-title">참고 파일 <span class="muted">HEAD가 작업 폴더에서 자동 선택</span></div>
         <p class="muted auto-file-note">파일을 직접 고를 필요가 없습니다. 실행 시 HEAD가 현재 작업 폴더의 파일 목록(이름·크기만)을 보고 목표에 필요한 파일만 선택합니다. 관련 파일이 없으면 선택하지 않습니다. 선택된 파일은 진행 기록과 아래 표시줄에 나타납니다.</p>
         <div class="section-title">첨부 파일 <span class="muted">최대 5개 · 스크린샷은 HEAD(Codex)만 분석</span></div>
@@ -102,6 +116,7 @@
       <button id="confirm-dialog-yes" type="button" class="secondary danger">예</button>
     </div>
   </dialog>
+  <div id="toast-stack" class="toast-stack" role="status" aria-live="polite"></div>
   <script type="module" src="/workbench.js"></script>
 </body>
 </html>

@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay,
   workflowExplainText, roleAvailability, CUSTOM_MODEL_VALUE, modelSelectValueFor, resolveModelSelection,
-  isStaleModelResponse, isDeleteConfirmed, transferLineHidden } from '../app/workbench-logic.mjs';
+  isStaleModelResponse, isDeleteConfirmed, transferLineHidden, isReplyStatus, isMidrunStatus, composerModeFor, isAlertableMessage,
+  newAlertableMessages, messagesForRun, hasResultMessage, messageRoleLabel, messageKindLabel,
+  titleWithBadge } from '../app/workbench-logic.mjs';
 
 test('isDeleteConfirmed: only an explicit "yes" return value confirms deletion', () => {
   assert.equal(isDeleteConfirmed('yes'), true);
@@ -140,6 +142,70 @@ test('isStaleModelResponse: flags a model response for a provider the role has s
   assert.equal(isStaleModelResponse('claude', 'codex'), true);
   assert.equal(isStaleModelResponse('codex', 'codex'), false);
   assert.equal(isStaleModelResponse('', 'codex'), true);
+});
+
+test('isReplyStatus: only awaiting_user/needs_review are reply-mode statuses', () => {
+  assert.equal(isReplyStatus('awaiting_user'), true);
+  assert.equal(isReplyStatus('needs_review'), true);
+  assert.equal(isReplyStatus('completed'), false);
+  assert.equal(isReplyStatus('running'), false);
+  assert.equal(isReplyStatus(undefined), false);
+});
+
+test('isMidrunStatus: only queued/running allow a midrun note', () => {
+  assert.equal(isMidrunStatus('queued'), true);
+  assert.equal(isMidrunStatus('running'), true);
+  assert.equal(isMidrunStatus('awaiting_user'), false);
+  assert.equal(isMidrunStatus('completed'), false);
+  assert.equal(isMidrunStatus(undefined), false);
+});
+
+test('composerModeFor: reply/midrun/new modes are mutually exclusive and cover every status', () => {
+  assert.equal(composerModeFor('awaiting_user'), 'reply');
+  assert.equal(composerModeFor('needs_review'), 'reply');
+  assert.equal(composerModeFor('queued'), 'midrun');
+  assert.equal(composerModeFor('running'), 'midrun');
+  assert.equal(composerModeFor('completed'), 'new');
+  assert.equal(composerModeFor('failed'), 'new');
+  assert.equal(composerModeFor(undefined), 'new');
+});
+
+test('isAlertableMessage/newAlertableMessages: alert only for issue/decision/result/error, never repeating an id', () => {
+  const messages = [
+    { id: 'a', kind: 'progress' }, { id: 'b', kind: 'issue' },
+    { id: 'c', kind: 'result' }, { id: 'd', kind: 'decision' }, { id: 'e', kind: 'error' } ];
+  assert.deepEqual(newAlertableMessages(messages, new Set()).map(m => m.id), ['b', 'c', 'd', 'e']);
+  assert.deepEqual(newAlertableMessages(messages, new Set(['b', 'c'])).map(m => m.id), ['d', 'e']);
+  assert.equal(isAlertableMessage({ kind: 'progress' }), false);
+  assert.equal(isAlertableMessage(null), false);
+});
+
+test('messagesForRun: filters to one run and sorts chronologically', () => {
+  const messages = [
+    { id: '1', runId: 'x', createdAt: '2024-01-02T00:00:00.000Z' },
+    { id: '2', runId: 'y', createdAt: '2024-01-01T00:00:00.000Z' },
+    { id: '3', runId: 'x', createdAt: '2024-01-01T00:00:00.000Z' } ];
+  assert.deepEqual(messagesForRun(messages, 'x').map(m => m.id), ['3', '1']);
+});
+
+test('hasResultMessage: true only when a result-kind message exists for that run', () => {
+  const messages = [{ runId: 'x', kind: 'progress' }, { runId: 'x', kind: 'result' }, { runId: 'y', kind: 'result' }];
+  assert.equal(hasResultMessage(messages, 'x'), true);
+  assert.equal(hasResultMessage(messages, 'y'), true);
+  assert.equal(hasResultMessage(messages, 'z'), false);
+});
+
+test('messageRoleLabel/messageKindLabel: known keys map to Korean labels, unknown keys pass through', () => {
+  assert.equal(messageRoleLabel('user'), '나');
+  assert.equal(messageRoleLabel('head'), 'HEAD');
+  assert.equal(messageRoleLabel('unknown-role'), 'unknown-role');
+  assert.equal(messageKindLabel('decision'), '결정 필요');
+  assert.equal(messageKindLabel('unknown-kind'), 'unknown-kind');
+});
+
+test('titleWithBadge: prefixes the unread total only when nonzero', () => {
+  assert.equal(titleWithBadge('Workbench', 0), 'Workbench');
+  assert.equal(titleWithBadge('Workbench', 3), '(3) Workbench');
 });
 
 test('workflowExplainText: explains HEAD\'s resolved choice (with an override reason when present) or the pre-run selection', () => {
