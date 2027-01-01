@@ -45,6 +45,22 @@ export function incompatiblePinKeys(workflow, pinInputs = {}) {
   return ROLE_PIN_KEYS.filter(key => !allowed.has(key) && pinInputs[key]?.provider);
 }
 
+// Per-row availability status for the role-pin panel, driving both the note
+// text and whether a "clear" action is offered:
+// - 'active': usable by the workflow and already has a provider pinned.
+// - 'available': usable by the workflow but currently unpinned.
+// - 'auto-pinned': workflow is auto (every role is structurally allowed, but
+//   only applies if HEAD happens to pick a matching workflow) and pinned.
+// - 'auto-available': workflow is auto and currently unpinned.
+// - 'conflict': pinned but the selected explicit workflow cannot use it.
+// - 'unused': unpinned and the selected explicit workflow cannot use it.
+export function roleAvailability(key, workflow, hasProvider) {
+  const allowed = allowedRoleKeysFor(workflow);
+  if (workflow === 'auto') return hasProvider ? 'auto-pinned' : 'auto-available';
+  if (allowed.has(key)) return hasProvider ? 'active' : 'available';
+  return hasProvider ? 'conflict' : 'unused';
+}
+
 // Maps a run's stage key (e.g. "round1_worker_a_revision") to the role node
 // it should highlight as active. Used by the stage UI and unit-tested
 // directly since a wrong mapping silently leaves the wrong node glowing.

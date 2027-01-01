@@ -1,5 +1,6 @@
-import { ROLE_PIN_KEYS, ROLE_DEFAULTS, ROLE_PIN_LABELS, ROLE_STYLE,
-  allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay, workflowExplainText } from './workbench-logic.mjs';
+import { ROLE_PIN_KEYS, ROLE_DEFAULTS, ROLE_PIN_LABELS, ROLE_STYLE, WORKFLOW_LABELS,
+  allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay, workflowExplainText,
+  roleAvailability } from './workbench-logic.mjs';
 
 const byId = id => document.getElementById(id);
 const form = byId('run-form');
@@ -91,13 +92,18 @@ function buildRolePins() {
   root.replaceChildren();
   for (const key of ROLE_PIN_KEYS) {
     const row = document.createElement('div'); row.className = 'role-pin'; row.dataset.role = key;
+    const head = document.createElement('div'); head.className = 'role-pin-head';
     const title = document.createElement('span'); title.className = 'role-pin-title'; title.textContent = ROLE_PIN_LABELS[key];
+    const clearButton = document.createElement('button'); clearButton.type = 'button'; clearButton.id = `pin-${key}-clear`;
+    clearButton.className = 'role-pin-clear hidden'; clearButton.textContent = '지우기';
+    head.append(title, clearButton);
     const providerSelect = document.createElement('select'); providerSelect.id = `pin-${key}-provider`;
     const modelInput = document.createElement('input'); modelInput.id = `pin-${key}-model`;
     modelInput.setAttribute('list', `pin-${key}-model-options`); modelInput.placeholder = '모델 (선택)';
     const modelList = document.createElement('datalist'); modelList.id = `pin-${key}-model-options`;
     const effortSelect = document.createElement('select'); effortSelect.id = `pin-${key}-effort`;
-    row.append(title, providerSelect, modelInput, modelList, effortSelect);
+    const note = document.createElement('small'); note.className = 'role-pin-note'; note.id = `pin-${key}-note`;
+    row.append(head, providerSelect, modelInput, modelList, effortSelect, note);
     root.append(row);
     providerSelect.addEventListener('change', () => {
       modelInput.value = '';
@@ -107,6 +113,12 @@ function buildRolePins() {
     });
     modelInput.addEventListener('input', () => { if (!currentState) renderNodes(null); });
     effortSelect.addEventListener('change', () => { if (!currentState) renderNodes(null); });
+    clearButton.addEventListener('click', () => {
+      providerSelect.value = ''; modelInput.value = ''; effortSelect.value = '';
+      refreshPinAvailability(key);
+      updateWorkflowRoleAvailability();
+      if (!currentState) renderNodes(null);
+    });
   }
 }
 
@@ -185,12 +197,23 @@ function refreshPinAvailability(key) {
   refreshPinModelsIfNeeded(key, true);
 }
 
+// Per-row note text shown under each pin, keyed by roleAvailability()'s status.
+const ROLE_NOTE_TEXT = {
+  unused: workflow => `현재 작업 방식(${WORKFLOW_LABELS[workflow] ?? workflow})에서는 사용되지 않는 역할입니다.`,
+  conflict: () => '지정했지만 현재 작업 방식에서는 사용할 수 없습니다. 지우거나 작업 방식을 바꾸세요.',
+  'auto-available': () => '자동 모드: HEAD가 이 역할을 쓰는 방식을 고르면 여기서 지정한 AI가 사용됩니다.',
+  'auto-pinned': () => 'HEAD가 이 역할을 쓰는 방식을 고를 때 사용됩니다.',
+  available: () => '',
+  active: () => '',
+};
+
 // Visually disables empty pin rows the current workflow cannot use, without
 // clearing their values, so switching workflow and back restores them. Rows
 // that already have a pin the workflow can't use are never disabled: the
 // user must be able to see and clear them, not just watch the pin get
 // silently dropped or rejected by the server without recourse. A warning
-// below the panel lists any such conflicts immediately on workflow change.
+// below the panel lists any such conflicts immediately on workflow change,
+// and each conflicting row also gets its own note plus a "지우기" button.
 function updateWorkflowRoleAvailability() {
   const workflow = byId('workflow').value;
   const allowed = allowedRoleKeysFor(workflow);
@@ -199,11 +222,14 @@ function updateWorkflowRoleAvailability() {
     const row = document.querySelector(`.role-pin[data-role="${key}"]`);
     const hasProvider = !!byId(`pin-${key}-provider`).value;
     const unused = !allowed.has(key) && !hasProvider;
+    const status = roleAvailability(key, workflow, hasProvider);
     row?.classList.toggle('disabled', unused);
     row?.classList.toggle('pin-conflict', conflicts.has(key));
     byId(`pin-${key}-provider`).disabled = unused;
     byId(`pin-${key}-model`).disabled = unused || !hasProvider;
     byId(`pin-${key}-effort`).disabled = unused || !hasProvider;
+    byId(`pin-${key}-note`).textContent = ROLE_NOTE_TEXT[status](workflow);
+    byId(`pin-${key}-clear`).classList.toggle('hidden', !hasProvider || status === 'active' || status === 'auto-pinned');
   }
   const warning = byId('role-pin-warning');
   if (conflicts.size) {

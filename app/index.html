@@ -43,14 +43,15 @@
           </select>
         </label>
         <p id="workflow-explain" class="workflow-explain muted"></p>
-        <label>목표
-          <textarea id="goal" rows="8" maxlength="4000" placeholder="이 채팅에서 수행할 작업을 입력하세요. 작업 방식과 결과 형식은 기본적으로 HEAD가 요청 내용과 선택 파일을 보고 판단합니다."></textarea>
-        </label>
-        <details id="role-panel" class="role-panel">
-          <summary>고급: 역할별 AI 지정 <span class="muted">선택 사항 · 비워두면 HEAD가 결정</span></summary>
+        <details id="role-panel" class="role-panel" open>
+          <summary>역할별 AI 지정 <span class="muted">선택 사항 · 비워두면 HEAD가 결정</span></summary>
+          <p class="role-panel-note muted">위에서 고른 작업 방식에 따라 사용되는 역할이 다릅니다. 회색으로 표시된 역할은 현재 작업 방식에서 사용되지 않습니다.</p>
           <div id="role-pins" class="role-pins"></div>
           <p id="role-pin-warning" class="role-pin-warning hidden"></p>
         </details>
+        <label>목표
+          <textarea id="goal" rows="8" maxlength="4000" placeholder="이 채팅에서 수행할 작업을 입력하세요. 작업 방식과 결과 형식은 기본적으로 HEAD가 요청 내용과 선택 파일을 보고 판단합니다."></textarea>
+        </label>
         <label>최대 검토 왕복 <span id="round-value">5회</span>
           <input id="rounds" type="range" min="1" max="5" value="5">
         </label>

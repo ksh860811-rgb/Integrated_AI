@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay,
-  workflowExplainText } from '../app/workbench-logic.mjs';
+  workflowExplainText, roleAvailability } from '../app/workbench-logic.mjs';
 
 test('allowedRoleKeysFor: auto allows every pin slot, explicit workflows restrict to their own roles plus an optional reviewer', () => {
   assert.deepEqual([...allowedRoleKeysFor('auto')].sort(), ['builder', 'head', 'reviewer', 'workerA', 'workerB']);
@@ -82,6 +82,21 @@ test('roleDisplay: never mistakes a resolved/suggested role for a user pin, and 
     { provider: 'claude', model: 'opus', effort: '' });
   assert.deepEqual(roleDisplay('reviewer', { resolvedRoles: { reviewer: 'claude' }, resolvedModels: { reviewer: 'opus' }, resolvedEfforts: { reviewer: 'high' } }),
     { provider: 'claude', model: 'opus', effort: 'high' });
+});
+
+test('roleAvailability: explicit workflows mark unused/available/active/conflict so the panel can explain every row', () => {
+  assert.equal(roleAvailability('builder', 'solo', false), 'unused');
+  assert.equal(roleAvailability('builder', 'solo', true), 'conflict');
+  assert.equal(roleAvailability('builder', 'review', false), 'available');
+  assert.equal(roleAvailability('builder', 'review', true), 'active');
+  assert.equal(roleAvailability('reviewer', 'collaborate', false), 'available');
+  assert.equal(roleAvailability('workerA', 'split', true), 'active');
+});
+
+test('roleAvailability: auto workflow never marks a role unused, since HEAD may still pick a workflow that uses it', () => {
+  assert.equal(roleAvailability('builder', 'auto', false), 'auto-available');
+  assert.equal(roleAvailability('builder', 'auto', true), 'auto-pinned');
+  assert.equal(roleAvailability('head', 'auto', false), 'auto-available');
 });
 
 test('workflowExplainText: explains HEAD\'s resolved choice (with an override reason when present) or the pre-run selection', () => {
