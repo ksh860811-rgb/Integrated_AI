@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { createUtf8Accumulator } from './chunked-utf8.mjs';
 
 const bridge = path.join(path.dirname(fileURLToPath(import.meta.url)), 'office_bridge.ps1');
 
@@ -9,14 +10,18 @@ async function powershell(args, timeoutMs = 120_000) {
   const child = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', bridge, ...args], {
     windowsHide: true, stdio: ['ignore', 'pipe', 'pipe']
   });
-  let error = '';
-  child.stderr.on('data', chunk => { error = (error + chunk.toString('utf8')).slice(-5000); });
+  const stderr = createUtf8Accumulator();
+  child.stderr.on('data', chunk => {
+    stderr.push(chunk);
+    if (stderr.value.length > 5000) stderr.value = stderr.value.slice(-5000);
+  });
   const timeout = setTimeout(() => {
     if (process.platform === 'win32' && child.pid) spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
     else child.kill('SIGKILL');
   }, timeoutMs);
   try {
     const code = await new Promise((resolve, reject) => { child.on('close', resolve); child.on('error', reject); });
+    const error = stderr.finish().slice(-5000);
     if (code !== 0) throw new Error(`Office 처리 실패: ${error.trim() || `exit ${code}`}`);
   } finally { clearTimeout(timeout); }
 }

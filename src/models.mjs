@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { createUtf8Accumulator } from './chunked-utf8.mjs';
 
 const cache = new Map();
 
@@ -49,10 +50,10 @@ export async function listProviderModels(config, provider) {
   if (saved && Date.now() - saved.at < 300000) return saved.models;
   return new Promise(resolve => {
     const child = spawn(executable, discoveryArgs, { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
-    let output = '';
+    const stdout = createUtf8Accumulator();
     let finished = false;
     const finish = models => { if (!finished) { finished = true; clearTimeout(timeout); resolve(models); } };
-    child.stdout.on('data', chunk => { if (output.length < 100000) output += chunk.toString('utf8'); });
+    child.stdout.on('data', chunk => { if (stdout.value.length < 100000) stdout.push(chunk); });
     const timeout = setTimeout(() => {
       if (process.platform === 'win32' && child.pid) {
         spawn('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
@@ -61,6 +62,7 @@ export async function listProviderModels(config, provider) {
     }, 45000);
     child.on('error', () => finish(configured));
     child.on('close', code => {
+      const output = stdout.finish();
       if (code !== 0) return finish(configured);
       const models = output.replace(/\x1b\[[0-9;]*m/g, '').split(/\r?\n/)
         .map(line => line.match(/^\s*([a-z][a-z0-9._-]+)(?:\t+| {2,})/i)?.[1])

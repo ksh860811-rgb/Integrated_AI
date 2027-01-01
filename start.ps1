@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 Set-Location -LiteralPath $PSScriptRoot
 if (-not (Get-Command node -ErrorAction SilentlyContinue)) {
     throw 'Node.js 20 이상이 필요합니다. node --version을 확인하세요.'

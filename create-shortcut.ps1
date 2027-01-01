@@ -1,4 +1,4 @@
-$ErrorActionPreference = 'Stop'
+﻿$ErrorActionPreference = 'Stop'
 $projectRoot = $PSScriptRoot
 $launcher = Join-Path $projectRoot 'desktop.ps1'
 if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw 'desktop.ps1을 찾지 못했습니다.' }

@@ -11,6 +11,7 @@ import { Engine } from './src/engine.mjs';
 import { PROVIDER_EFFORTS, inside, isReadOnlyWorkspace, listSourceFiles, validateRequest, validateWorkspaceRoot } from './src/safety.mjs';
 import { pickFolder } from './src/folder-picker.mjs';
 import { listProviderModels } from './src/models.mjs';
+import { contentDispositionHeader } from './src/content-disposition.mjs';
 
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const config = JSON.parse(fs.readFileSync(path.join(projectRoot, 'config.json'), 'utf8'));
@@ -47,7 +48,7 @@ function serveFile(res, file, download = false) {
   const type = mime[path.extname(file).toLowerCase()] ?? 'application/octet-stream';
   const headers = { 'Content-Type': type, 'Content-Length': stat.size,
     'X-Content-Type-Options': 'nosniff', 'Cache-Control': 'no-store' };
-  if (download) headers['Content-Disposition'] = `attachment; filename="${path.basename(file).replaceAll('"', '')}"`;
+  if (download) headers['Content-Disposition'] = contentDispositionHeader(file);
   res.writeHead(200, headers);
   fs.createReadStream(file).pipe(res);
 }

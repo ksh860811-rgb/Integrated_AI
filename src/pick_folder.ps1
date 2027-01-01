@@ -1,4 +1,4 @@
-Add-Type -AssemblyName System.Windows.Forms
+﻿Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 Add-Type -Name NativeWindow -Namespace IntegratedAI -MemberDefinition '
 [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);

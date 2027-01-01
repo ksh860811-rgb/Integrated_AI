@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { createUtf8Accumulator, createBoundedUtf8Writer } from './chunked-utf8.mjs';
 
 function cleanEnvironment() {
   const env = { ...process.env };
@@ -75,25 +76,31 @@ export async function callProvider({ config, provider, model = '', effort = '', 
   let stderrBytes = 0;
   let stdoutTruncated = false;
   let agyResult = null;
-  let agyBuffer = '';
+  const agy = createUtf8Accumulator();
   const maxLogBytes = 2_000_000;
+  const stdoutWriter = createBoundedUtf8Writer(maxLogBytes);
+  const stderrWriter = createBoundedUtf8Writer(maxLogBytes);
   child.stdout.on('data', chunk => {
-    const remaining = Math.max(0, maxLogBytes - stdoutBytes);
     stdoutBytes += chunk.length;
-    if (chunk.length > remaining) stdoutTruncated = true;
-    if (remaining) fs.writeSync(out, chunk.subarray(0, remaining));
+    const toWrite = stdoutWriter.take(chunk);
+    if (toWrite.length) fs.writeSync(out, toWrite);
+    if (stdoutWriter.truncated) stdoutTruncated = true;
     if (provider === 'antigravity') {
-      agyBuffer += chunk.toString('utf8');
-      if (agyBuffer.length > maxLogBytes) agyBuffer = agyBuffer.slice(-maxLogBytes);
-      const lines = agyBuffer.split('\n');
-      agyBuffer = lines.pop();
+      agy.push(chunk);
+      if (agy.value.length > maxLogBytes) agy.value = agy.value.slice(-maxLogBytes);
+      const lines = agy.value.split('\n');
+      agy.value = lines.pop();
       for (const line of lines) {
         try { const event = JSON.parse(line); if (event.event === 'result') agyResult = event.result; }
         catch { /* diagnostics remain available in the stdout log */ }
       }
     }
   });
-  child.stderr.on('data', chunk => { stderrBytes += chunk.length; if (stderrBytes <= maxLogBytes) fs.writeSync(err, chunk); });
+  child.stderr.on('data', chunk => {
+    stderrBytes += chunk.length;
+    const toWrite = stderrWriter.take(chunk);
+    if (toWrite.length) fs.writeSync(err, toWrite);
+  });
   child.stdin.on('error', () => {});
   child.stdin.end(provider === 'antigravity'
     ? `${JSON.stringify({ event: 'user', message: { content: prompt } })}\n` : prompt);
@@ -109,10 +116,15 @@ export async function callProvider({ config, provider, model = '', effort = '', 
       child.on('error', reject);
       child.on('close', resolve);
     });
+    agy.value = agy.finish();
+    const stdoutLeftover = stdoutWriter.finish();
+    if (stdoutLeftover.length) fs.writeSync(out, stdoutLeftover);
+    const stderrLeftover = stderrWriter.finish();
+    if (stderrLeftover.length) fs.writeSync(err, stderrLeftover);
     if (signal?.aborted) throw new Error('사용자가 실행을 중단했습니다.');
     if (timedOut) throw new Error(`${provider} 응답 시간 초과 (${config.cliTimeoutMinutes}분)`);
-    if (provider === 'antigravity' && agyBuffer.trim()) {
-      try { const event = JSON.parse(agyBuffer); if (event.event === 'result') agyResult = event.result; }
+    if (provider === 'antigravity' && agy.value.trim()) {
+      try { const event = JSON.parse(agy.value); if (event.event === 'result') agyResult = event.result; }
       catch { /* the stdout log records malformed output */ }
     }
     if (code !== 0) throw new Error(`${provider} CLI 종료 코드 ${code}. 로그: ${stderrPath}`);
