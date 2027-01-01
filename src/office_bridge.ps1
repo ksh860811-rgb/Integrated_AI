@@ -1,5 +1,5 @@
 param(
-    [Parameter(Mandatory=$true)][ValidateSet('Extract','Apply','CreateMock','CreateDocument')][string]$Mode,
+    [Parameter(Mandatory=$true)][ValidateSet('Extract','Apply','CreateMock','CreateDocument','ExtractXlsxMeta')][string]$Mode,
     [string]$Source,
     [string]$SourceText,
     [string]$Destination,
@@ -64,6 +64,61 @@ if ($Mode -eq 'Extract') {
     } else {
         $result = [pscustomobject]@{ slides = @(Get-SlideData $Source) }
     }
+    $json = $result | ConvertTo-Json -Depth 10 -Compress
+    [System.IO.File]::WriteAllText($OutputJson, $json, [System.Text.UTF8Encoding]::new($false))
+    exit 0
+}
+
+if ($Mode -eq 'ExtractXlsxMeta') {
+    if (-not (Test-Path -LiteralPath $Source -PathType Leaf)) { throw 'Source does not exist.' }
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $archive = [System.IO.Compression.ZipFile]::OpenRead($Source)
+    try {
+        $sheets = @()
+        $workbookEntry = $archive.GetEntry('xl/workbook.xml')
+        if ($workbookEntry) {
+            $reader = New-Object System.IO.StreamReader($workbookEntry.Open(), [System.Text.Encoding]::UTF8)
+            try { [xml]$wbXml = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            $ns = New-Object System.Xml.XmlNamespaceManager($wbXml.NameTable)
+            $ns.AddNamespace('s', 'http://schemas.openxmlformats.org/spreadsheetml/2006/main')
+            $sheets = @($wbXml.SelectNodes('//s:sheets/s:sheet', $ns) | ForEach-Object { [string]$_.name })
+        }
+        $sharedStrings = @()
+        $sharedEntry = $archive.GetEntry('xl/sharedStrings.xml')
+        if ($sharedEntry) {
+            $reader = New-Object System.IO.StreamReader($sharedEntry.Open(), [System.Text.Encoding]::UTF8)
+            try { [xml]$ssXml = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            $ns2 = New-Object System.Xml.XmlNamespaceManager($ssXml.NameTable)
+            $ns2.AddNamespace('s', 'http://schemas.openxmlformats.org/spreadsheetml/2006/main')
+            $sharedStrings = @($ssXml.SelectNodes('//s:si', $ns2) | ForEach-Object {
+                $texts = @($_.SelectNodes('.//s:t', $ns2) | ForEach-Object { $_.InnerText })
+                [string]($texts -join '')
+            })
+        }
+        $headers = @()
+        $firstSheetEntry = $archive.Entries | Where-Object { $_.FullName -match '^xl/worksheets/sheet1\.xml$' } | Select-Object -First 1
+        if ($firstSheetEntry) {
+            $reader = New-Object System.IO.StreamReader($firstSheetEntry.Open(), [System.Text.Encoding]::UTF8)
+            try { [xml]$sheetXml = $reader.ReadToEnd() } finally { $reader.Dispose() }
+            $ns3 = New-Object System.Xml.XmlNamespaceManager($sheetXml.NameTable)
+            $ns3.AddNamespace('s', 'http://schemas.openxmlformats.org/spreadsheetml/2006/main')
+            $firstRow = $sheetXml.SelectSingleNode('//s:sheetData/s:row[1]', $ns3)
+            if ($firstRow) {
+                foreach ($cell in $firstRow.SelectNodes('s:c', $ns3)) {
+                    $value = ''
+                    $vNode = $cell.SelectSingleNode('s:v', $ns3)
+                    if ($vNode) {
+                        if ($cell.t -eq 's') {
+                            $idx = [int]$vNode.InnerText
+                            if ($idx -ge 0 -and $idx -lt $sharedStrings.Count) { $value = $sharedStrings[$idx] }
+                        } else { $value = $vNode.InnerText }
+                    }
+                    $headers += [string]$value
+                }
+            }
+        }
+        $result = [pscustomobject]@{ sheets = $sheets; headers = @($headers | Select-Object -First 40) }
+    } finally { $archive.Dispose() }
     $json = $result | ConvertTo-Json -Depth 10 -Compress
     [System.IO.File]::WriteAllText($OutputJson, $json, [System.Text.UTF8Encoding]::new($false))
     exit 0

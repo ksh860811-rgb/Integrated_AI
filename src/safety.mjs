@@ -3,6 +3,9 @@ import path from 'node:path';
 
 export const INPUT_EXTENSIONS = new Set(['.pptx', '.docx', '.md', '.txt', '.sas', '.r', '.py']);
 export const OUTPUT_EXTENSIONS = new Set(['.md', '.txt', '.sas', '.r', '.py', '.js', '.mjs', '.json', '.csv', '.html', '.css']);
+// Tabular raw-data formats that may contain subject-level rows: never read as content,
+// by any extraction path (editable input or read-only reference), only reported as metadata.
+export const METADATA_ONLY_EXTENSIONS = new Set(['.sas7bdat', '.xpt', '.csv']);
 const BLOCKED_SEGMENTS = new Set(['.git', '.env', 'node_modules', '.codex', '.claude', '.aws']);
 export const WORKFLOWS = new Set(['auto', 'solo', 'review', 'collaborate', 'split']);
 export const PROVIDERS = new Set(['codex', 'claude', 'antigravity']);
@@ -206,7 +209,8 @@ function readPin(body, key) {
 export function validateRequest(config, body, attachments = { documents: [], images: [] }) {
   if (!body || typeof body !== 'object') throw new Error('요청 형식이 올바르지 않습니다.');
   const goal = String(body.goal ?? '').trim();
-  if (goal.length < 5 || goal.length > 4000) throw new Error('목표는 5~4000자로 입력하세요.');
+  const maxGoalChars = config.maxGoalChars ?? 16000;
+  if (goal.length < 5 || goal.length > maxGoalChars) throw new Error(`목표는 5~${maxGoalChars}자로 입력하세요.`);
   const workflow = body.workflow ?? 'auto';
   if (!WORKFLOWS.has(workflow)) throw new Error('알 수 없는 작업 방식입니다.');
 

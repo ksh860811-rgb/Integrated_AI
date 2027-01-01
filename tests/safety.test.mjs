@@ -34,6 +34,17 @@ test('live work requires an explicit transfer acknowledgement', () => {
   assert.equal(validateRequest(config, { ...base, externalTransfer: true }).mock, false);
 });
 
+test('maxGoalChars is configurable: the default is 16000, but an explicit lower cap is honored', () => {
+  const config = fixture();
+  const longGoal = '가'.repeat(16500);
+  const accepted = validateRequest(config, { goal: longGoal.slice(0, 16000), workflow: 'solo', mock: true, selectedFiles: [] });
+  assert.equal(accepted.goal.length, 16000);
+  assert.throws(() => validateRequest(config, { goal: longGoal, workflow: 'solo', mock: true, selectedFiles: [] }), /목표는 5~16000자/);
+  const capped = { ...config, maxGoalChars: 4000 };
+  assert.throws(() => validateRequest(capped, { goal: '가'.repeat(4500), workflow: 'solo', mock: true, selectedFiles: [] }), /목표는 5~4000자/);
+  assert.equal(validateRequest(capped, { goal: '가'.repeat(4000), workflow: 'solo', mock: true, selectedFiles: [] }).goal.length, 4000);
+});
+
 test('model names cannot be interpreted as extra CLI flags', () => {
   const config = fixture();
   assert.throws(() => validateRequest(config, { goal: '익명 예제 분석', workflow: 'review', mock: true,

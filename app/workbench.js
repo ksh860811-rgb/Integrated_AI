@@ -797,6 +797,7 @@ async function refreshHealth(firstLoad = false) {
     effortOptions = health.effortOptions ?? {};
     if (firstLoad) byId('workspace-path').value = health.sourceRoot;
     byId('rounds').max = health.maxRounds;
+    byId('goal').maxLength = health.maxGoalChars ?? 16000;
     byId('connection').textContent = '서버 연결됨';
     syncTransferVisibility();
     // Never reset user-selected pins on a (re)connect; only refresh

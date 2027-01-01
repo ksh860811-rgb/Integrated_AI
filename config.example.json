@@ -12,6 +12,16 @@
   "maxAttachments": 5,
   "maxImageBytes": 8000000,
   "maxPromptChars": 65000,
+  "maxGoalChars": 16000,
+  "maxReferenceRoots": 20,
+  "maxReferenceDepth": 6,
+  "maxReferenceItemsPerRoot": 150,
+  "maxReferenceItemsTotal": 400,
+  "maxReferenceFileBytes": 20000000,
+  "maxReferenceCandidatesShown": 60,
+  "maxSelectedReferences": 8,
+  "referenceExcerptChars": 4000,
+  "referenceBudgetChars": 16000,
   "providers": {
     "codex": "C:\\PATH_TO_CODEX\\codex.exe",
     "claude": "C:\\PATH_TO_CLAUDE\\claude.exe",
@@ -22,5 +32,6 @@
     "claude": ["sonnet", "opus", "haiku"],
     "antigravity": []
   },
-  "_modelDiscoveryNote": "Antigravity 모델 목록은 기본적으로 'agy models'를 실행해 가져옵니다. Codex/Claude는 신뢰할 수 있는 공식 목록 명령이 없어 modelOptions 값만 사용합니다. 해당 CLI에 실제 목록 명령이 있다면 아래처럼 modelDiscovery에 추가하세요. 예: \"modelDiscovery\": { \"codex\": [\"models\", \"list\"] }"
+  "_modelDiscoveryNote": "Antigravity 모델 목록은 기본적으로 'agy models'를 실행해 가져옵니다. Codex/Claude는 신뢰할 수 있는 공식 목록 명령이 없어 modelOptions 값만 사용합니다. 해당 CLI에 실제 목록 명령이 있다면 아래처럼 modelDiscovery에 추가하세요. 예: \"modelDiscovery\": { \"codex\": [\"models\", \"list\"] }",
+  "_referenceNote": "maxGoalChars는 목표 입력창의 최대 길이입니다. maxReference*는 목표에 직접 입력한 절대경로(최대 maxReferenceRoots곳, 기본 20곳, 프로젝트 폴더 포함)에서 HEAD가 찾아 고르는 읽기 전용 참고 자료의 탐색 범위(깊이·개수)와 추출 분량(개당 referenceExcerptChars자, 합계 referenceBudgetChars자) 한도입니다. 참고 자료는 PPT/DOCX/TXT/MD/SAS/R/PY/PDF까지 내용을 읽고, XLSX는 시트명과 첫 행만, .sas7bdat/.xpt/.csv는 메타데이터만 확인하며 실제 행 데이터는 절대 읽지 않습니다."
 }

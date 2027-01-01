@@ -90,7 +90,7 @@ const server = http.createServer(async (req, res) => {
     const pathname = decodeURIComponent(url.pathname);
     if (req.method === 'GET' && pathname === '/api/health') {
       return reply(res, 200, { name: 'Integrated AI Workbench', sourceRoot: config.sourceRoot,
-        maxRounds: config.maxRounds, maxSelectedFiles: config.maxSelectedFiles,
+        maxRounds: config.maxRounds, maxSelectedFiles: config.maxSelectedFiles, maxGoalChars: config.maxGoalChars ?? 16000,
         maxConcurrentRuns: config.maxConcurrentRuns ?? 2,
         maxAttachments: config.maxAttachments ?? 5, maxFileBytes: config.maxFileBytes, maxImageBytes: config.maxImageBytes ?? 8_000_000,
         modelOptions: config.modelOptions ?? {},
