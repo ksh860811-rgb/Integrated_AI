@@ -18,6 +18,25 @@
 .control{grid-area:control;max-height:calc(100vh - 108px);padding:24px}.control .panel-heading h1{font-size:27px}.control textarea{min-height:190px;font-size:14px;line-height:1.6}.control input[list]{width:100%;display:block;margin-top:7px;border:1px solid #34445e;background:#0b1320;color:#ecf4ff;border-radius:9px;padding:8px 10px;font-size:11px}
 .conversation{max-height:245px;min-height:85px;overflow:auto;border:1px solid #29374d;border-radius:12px;background:#0c1523;padding:12px;margin-bottom:19px}.conversation .empty{margin:5px}.turn-card{border:1px solid #29374d;border-radius:10px;padding:11px 12px;margin-bottom:9px;background:#132237;white-space:pre-wrap;overflow-wrap:anywhere}.turn-card:last-child{margin-bottom:0}.turn-card.user{border-color:#3d6174}.turn-card.assistant{background:#142d2e;border-color:#356261}.turn-card small{display:block;color:var(--muted);margin-bottom:6px;font-size:10px}.turn-card p{margin:0;font-size:12px;line-height:1.5}.turn-card button{margin-top:9px;background:none;border:0;padding:0;color:#9cebe0;font-size:11px}
 .role-pin{grid-template-columns:1fr;gap:4px}.role-pin select,.role-pin input{width:100%}
+.role-pin-model-custom{margin-top:4px}
+.project-card-actions{display:flex;gap:6px;margin-top:8px}
+.project-card-actions button{flex:1;font-size:10px;padding:6px}
+.project-rename-row{display:flex;gap:6px;margin-top:8px}
+.project-rename-row input{flex:1;min-width:0;border:1px solid #34445e;background:#0b1320;color:#e8eef8;border-radius:9px;padding:6px 8px;font-size:11px}
+.danger{border:1px solid #9a4f4f;background:#2a1418;color:#ffc3c3}.danger:hover{border-color:#ff8a8a}
+.confirm-dialog{border:1px solid #3b536c;border-radius:12px;background:#0d1626;color:#e8eef8;padding:18px;max-width:380px}.confirm-dialog::backdrop{background:#040810b3}.confirm-dialog p{margin:0 0 16px;font-size:13px;line-height:1.5;white-space:pre-line}.confirm-dialog-actions{display:flex;justify-content:flex-end;gap:8px}.confirm-dialog-actions button{flex:none;padding:8px 14px}
+.archive-toggle{font-size:11px;background:none;border:0;color:#8caaff;padding:4px 0;text-align:left}
+.legacy-run-card{border:1px solid #2d3c52;background:#111e2e;border-radius:10px;padding:11px;margin-bottom:8px}
+.legacy-run-card strong{display:block;font-size:12px}
+.legacy-run-card small{display:block;color:var(--muted);font-size:10px;margin:5px 0 8px}
+.legacy-run-actions{display:flex;gap:6px}
+.legacy-run-actions button{flex:1;font-size:10px;padding:6px}
+.legacy-more{width:100%;font-size:11px;padding:7px;margin-top:2px}
+.head-answer{border:1px solid #356261;background:#0f2223;border-radius:9px;padding:9px 10px;margin-top:8px}
+.head-answer .head-answer-label{display:block;font-size:10px;letter-spacing:.04em;color:#8ce3cd;margin-bottom:5px;text-transform:uppercase}
+.head-answer.legacy .head-answer-label{color:#ffc3a2}
+.turn-output-links{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.turn-output-links a{font-size:10px;color:#9cebe0;border:1px solid #356261;border-radius:20px;padding:3px 9px;text-decoration:none}
 .stage-wrap{grid-area:stage}.stage-header{height:54px}.stage-header h2{font-size:19px}.stage{height:360px;min-height:360px;flex:none}.center-core{width:108px;height:108px;box-shadow:0 0 48px #68d7d68a,inset -13px -15px 32px #091026,0 0 0 12px #6ea5d111}.core-glow{inset:-20px}.core-label{font-size:8px}.orbit{width:min(73%,450px)}.orbit-two{width:min(55%,330px)}.role-nodes{top:56%;bottom:40px;gap:9px}.role-node{gap:7px;padding:7px 11px}.role-node .orb{width:38px;height:38px}.role-node .role-label{min-width:80px}.role-label small{font-size:9px}.role-label strong{font-size:12px}.role-label span{font-size:10px}.stage-footer{font-size:10px;bottom:11px;left:14px;right:14px}
 .inspector{grid-area:inspector;max-height:calc(100vh - 565px);min-height:220px}.tabs{grid-template-columns:repeat(2,1fr)}.tab-panel{padding:12px}.metrics div{padding:10px}.metrics strong{font-size:12px}
 @media(max-width:1500px){.layout{grid-template-columns:235px minmax(0,1fr);grid-template-areas:"chats control" "chats stage" "chats inspector"}.chat-sidebar{grid-row:1/4}.control{max-height:none}.stage{width:min(100%,800px);align-self:center}.inspector{max-height:300px}}

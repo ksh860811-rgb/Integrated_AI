@@ -1,7 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay,
-  workflowExplainText, roleAvailability } from '../app/workbench-logic.mjs';
+  workflowExplainText, roleAvailability, CUSTOM_MODEL_VALUE, modelSelectValueFor, resolveModelSelection,
+  isStaleModelResponse, isDeleteConfirmed } from '../app/workbench-logic.mjs';
+
+test('isDeleteConfirmed: only an explicit "yes" return value confirms deletion', () => {
+  assert.equal(isDeleteConfirmed('yes'), true);
+  assert.equal(isDeleteConfirmed('no'), false);
+  assert.equal(isDeleteConfirmed(''), false); // Escape / native cancel leaves returnValue unset
+  assert.equal(isDeleteConfirmed(undefined), false);
+  assert.equal(isDeleteConfirmed('Yes'), false); // exact match only, no case coercion
+});
 
 test('allowedRoleKeysFor: auto allows every pin slot, explicit workflows restrict to their own roles plus an optional reviewer', () => {
   assert.deepEqual([...allowedRoleKeysFor('auto')].sort(), ['builder', 'head', 'reviewer', 'workerA', 'workerB']);
@@ -97,6 +106,26 @@ test('roleAvailability: auto workflow never marks a role unused, since HEAD may 
   assert.equal(roleAvailability('builder', 'auto', false), 'auto-available');
   assert.equal(roleAvailability('builder', 'auto', true), 'auto-pinned');
   assert.equal(roleAvailability('head', 'auto', false), 'auto-available');
+});
+
+test('modelSelectValueFor: picks the known model, the custom sentinel for an unlisted one, or blank for none', () => {
+  assert.equal(modelSelectValueFor(['opus', 'sonnet'], ''), '');
+  assert.equal(modelSelectValueFor(['opus', 'sonnet'], 'opus'), 'opus');
+  assert.equal(modelSelectValueFor(['opus', 'sonnet'], 'unlisted-model'), CUSTOM_MODEL_VALUE);
+  assert.equal(modelSelectValueFor([], 'unlisted-model'), CUSTOM_MODEL_VALUE);
+});
+
+test('resolveModelSelection: uses the custom text only when the custom sentinel is selected', () => {
+  assert.equal(resolveModelSelection('opus', ''), 'opus');
+  assert.equal(resolveModelSelection('', ''), '');
+  assert.equal(resolveModelSelection(CUSTOM_MODEL_VALUE, '  my-model  '), 'my-model');
+  assert.equal(resolveModelSelection(CUSTOM_MODEL_VALUE, ''), '');
+});
+
+test('isStaleModelResponse: flags a model response for a provider the role has since moved away from', () => {
+  assert.equal(isStaleModelResponse('claude', 'codex'), true);
+  assert.equal(isStaleModelResponse('codex', 'codex'), false);
+  assert.equal(isStaleModelResponse('', 'codex'), true);
 });
 
 test('workflowExplainText: explains HEAD\'s resolved choice (with an override reason when present) or the pre-run selection', () => {

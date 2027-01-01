@@ -103,6 +103,59 @@ test('ensureForRoot ORs a prior read-only hint with current policy instead of le
   assert.equal(createdReadOnly.readOnly, true, 'a true hint must not be overridden by a looser policy');
 });
 
+test('rename persists the new name by id without touching the root or chats', () => {
+  const { config, projectA } = setup();
+  const projects = new ProjectStore(config.runsRoot);
+  const project = projects.register(config, projectA, 'Original Name');
+  const renamed = projects.rename(project.id, '  New Name  ');
+  assert.equal(renamed.name, 'New Name');
+  assert.equal(renamed.root, project.root);
+
+  const reopened = new ProjectStore(config.runsRoot);
+  assert.equal(reopened.read(project.id).name, 'New Name');
+});
+
+test('rename rejects a blank or overly long name', () => {
+  const { config, projectA } = setup();
+  const projects = new ProjectStore(config.runsRoot);
+  const project = projects.register(config, projectA, 'Name');
+  assert.throws(() => projects.rename(project.id, '   '));
+  assert.throws(() => projects.rename(project.id, 'x'.repeat(121)));
+});
+
+test('archive hides a project from the default list but keeps its file and chats intact', () => {
+  const { config, projectA } = setup();
+  const runs = new RunStore(config.runsRoot);
+  const chats = new ChatStore(config.runsRoot, runs);
+  const projects = new ProjectStore(config.runsRoot);
+  const project = projects.register(config, projectA, 'Project A');
+  const chat = chats.create(project.id, project.root, project.readOnly);
+
+  projects.archive(project.id);
+  assert.equal(projects.list().some(p => p.id === project.id), false, 'archived project must not appear in the default list');
+  assert.equal(projects.list(true).some(p => p.id === project.id), true, 'archive view must still show it');
+  assert.ok(projects.read(project.id).archivedAt, 'metadata file itself must still exist and record the archive time');
+  assert.equal(chats.read(chat.id).projectId, project.id, 'chat history must be preserved, not deleted');
+  // The actual workspace folder on disk must never be touched by archiving.
+  assert.ok(fs.existsSync(projectA));
+});
+
+test('registering the same folder again revives an archived project, restoring its id and chats', () => {
+  const { config, projectA } = setup();
+  const runs = new RunStore(config.runsRoot);
+  const chats = new ChatStore(config.runsRoot, runs);
+  const projects = new ProjectStore(config.runsRoot);
+  const project = projects.register(config, projectA, 'Project A');
+  const chat = chats.create(project.id, project.root, project.readOnly);
+  projects.archive(project.id);
+
+  const revived = projects.register(config, projectA, 'ignored on revive');
+  assert.equal(revived.id, project.id);
+  assert.equal(revived.archivedAt, undefined);
+  assert.equal(projects.list().some(p => p.id === project.id), true);
+  assert.equal(chats.listAll().filter(c => c.projectId === revived.id).some(c => c.id === chat.id), true);
+});
+
 test('pre-phase-2 chats without a projectId are migrated and grouped by folder', () => {
   const { config, projectA } = setup();
   const runs = new RunStore(config.runsRoot);

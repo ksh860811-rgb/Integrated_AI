@@ -21,5 +21,6 @@
     "codex": [],
     "claude": ["sonnet", "opus", "haiku"],
     "antigravity": []
-  }
+  },
+  "_modelDiscoveryNote": "Antigravity 모델 목록은 기본적으로 'agy models'를 실행해 가져옵니다. Codex/Claude는 신뢰할 수 있는 공식 목록 명령이 없어 modelOptions 값만 사용합니다. 해당 CLI에 실제 목록 명령이 있다면 아래처럼 modelDiscovery에 추가하세요. 예: \"modelDiscovery\": { \"codex\": [\"models\", \"list\"] }"
 }

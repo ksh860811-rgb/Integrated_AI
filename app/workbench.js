@@ -1,6 +1,7 @@
 import { ROLE_PIN_KEYS, ROLE_DEFAULTS, ROLE_PIN_LABELS, ROLE_STYLE, WORKFLOW_LABELS,
   allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay, workflowExplainText,
-  roleAvailability } from './workbench-logic.mjs';
+  roleAvailability, CUSTOM_MODEL_VALUE, modelSelectValueFor, resolveModelSelection, isStaleModelResponse,
+  isDeleteConfirmed } from './workbench-logic.mjs';
 
 const byId = id => document.getElementById(id);
 const form = byId('run-form');
@@ -14,6 +15,7 @@ let providers = null; // null = availability unknown (health not yet reachable)
 let effortOptions = {};
 let wasConnected = null; // null = no health check yet, used to detect reconnects
 const lastPinModelProvider = {}; // role key -> provider the model list was last fetched for
+const pinModelLists = {}; // role key -> models array last loaded for its current provider
 let pendingAttachments = [];
 let maxAttachments = 5;
 const IMAGE_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp'];
@@ -36,6 +38,27 @@ function projectMessage(text, good = false) {
   const node = byId('project-message');
   node.textContent = text;
   node.style.color = good ? '#8ce3cd' : '#ffae82';
+}
+
+// In-app Yes/No confirmation replacing window.confirm's non-localizable
+// OK/Cancel. Resolves to true only when the Yes button is clicked; the No
+// button, Escape (native 'cancel'), and clicking the backdrop all close the
+// dialog without setting returnValue to 'yes', so isDeleteConfirmed() is
+// false for every dismissal path other than Yes.
+const confirmDialogEl = byId('confirm-dialog');
+let resolveConfirmDialog = null;
+confirmDialogEl.addEventListener('close', () => {
+  const resolve = resolveConfirmDialog;
+  resolveConfirmDialog = null;
+  resolve?.(isDeleteConfirmed(confirmDialogEl.returnValue));
+});
+confirmDialogEl.addEventListener('click', event => { if (event.target === confirmDialogEl) confirmDialogEl.close('no'); });
+byId('confirm-dialog-yes').addEventListener('click', () => confirmDialogEl.close('yes'));
+byId('confirm-dialog-no').addEventListener('click', () => confirmDialogEl.close('no'));
+
+function confirmDialog(text) {
+  byId('confirm-dialog-message').textContent = text;
+  return new Promise(resolve => { resolveConfirmDialog = resolve; confirmDialogEl.showModal(); });
 }
 
 // --- Attachments ------------------------------------------------------------
@@ -98,23 +121,33 @@ function buildRolePins() {
     clearButton.className = 'role-pin-clear hidden'; clearButton.textContent = '지우기';
     head.append(title, clearButton);
     const providerSelect = document.createElement('select'); providerSelect.id = `pin-${key}-provider`;
-    const modelInput = document.createElement('input'); modelInput.id = `pin-${key}-model`;
-    modelInput.setAttribute('list', `pin-${key}-model-options`); modelInput.placeholder = '모델 (선택)';
-    const modelList = document.createElement('datalist'); modelList.id = `pin-${key}-model-options`;
+    const modelSelect = document.createElement('select'); modelSelect.id = `pin-${key}-model`;
+    const modelCustom = document.createElement('input'); modelCustom.id = `pin-${key}-model-custom`;
+    modelCustom.className = 'role-pin-model-custom hidden'; modelCustom.placeholder = '모델 ID 직접 입력';
     const effortSelect = document.createElement('select'); effortSelect.id = `pin-${key}-effort`;
     const note = document.createElement('small'); note.className = 'role-pin-note'; note.id = `pin-${key}-note`;
-    row.append(head, providerSelect, modelInput, modelList, effortSelect, note);
+    row.append(head, providerSelect, modelSelect, modelCustom, effortSelect, note);
     root.append(row);
     providerSelect.addEventListener('change', () => {
-      modelInput.value = '';
+      // An explicit provider change must never leave the previous provider's
+      // model id behind: switching Codex -> Claude could otherwise silently
+      // submit a Codex model id as a Claude custom model.
+      modelSelect.value = '';
+      modelCustom.value = '';
+      modelCustom.classList.add('hidden');
       refreshPinAvailability(key);
       updateWorkflowRoleAvailability();
       if (!currentState) renderNodes(null);
     });
-    modelInput.addEventListener('input', () => { if (!currentState) renderNodes(null); });
+    modelSelect.addEventListener('change', () => {
+      modelCustom.classList.toggle('hidden', modelSelect.value !== CUSTOM_MODEL_VALUE);
+      if (!currentState) renderNodes(null);
+    });
+    modelCustom.addEventListener('input', () => { if (!currentState) renderNodes(null); });
     effortSelect.addEventListener('change', () => { if (!currentState) renderNodes(null); });
     clearButton.addEventListener('click', () => {
-      providerSelect.value = ''; modelInput.value = ''; effortSelect.value = '';
+      providerSelect.value = ''; modelSelect.value = ''; modelCustom.value = ''; effortSelect.value = '';
+      modelCustom.classList.add('hidden');
       refreshPinAvailability(key);
       updateWorkflowRoleAvailability();
       if (!currentState) renderNodes(null);
@@ -151,21 +184,44 @@ function populateRolePinProviders(forceModelRefresh = false) {
   }
 }
 
+// Rebuilds the model <select> for a role from a models list, keeping the
+// currently-selected model (or the custom-entry sentinel, with the text
+// preserved in the fallback input) instead of resetting it.
+function renderPinModelOptions(key, models) {
+  pinModelLists[key] = models;
+  const select = byId(`pin-${key}-model`);
+  const custom = byId(`pin-${key}-model-custom`);
+  const previousValue = resolveModelSelection(select.value, custom.value);
+  select.replaceChildren();
+  const blank = document.createElement('option'); blank.value = ''; blank.textContent = 'CLI 기본값';
+  select.append(blank);
+  for (const model of models) { const option = document.createElement('option'); option.value = model; option.textContent = model; select.append(option); }
+  const customOption = document.createElement('option'); customOption.value = CUSTOM_MODEL_VALUE; customOption.textContent = '직접 입력...';
+  select.append(customOption);
+  select.value = modelSelectValueFor(models, previousValue);
+  custom.value = select.value === CUSTOM_MODEL_VALUE ? previousValue : '';
+  custom.classList.toggle('hidden', select.value !== CUSTOM_MODEL_VALUE);
+}
+
 async function loadPinModels(key, provider) {
-  const list = byId(`pin-${key}-model-options`);
-  list.replaceChildren();
   try {
     const data = await request(`/api/models?provider=${encodeURIComponent(provider)}`);
-    if (byId(`pin-${key}-provider`).value !== provider) return;
-    for (const model of data.models) { const option = document.createElement('option'); option.value = model; list.append(option); }
-  } catch { /* direct model ID entry remains available */ }
+    if (isStaleModelResponse(byId(`pin-${key}-provider`).value, provider)) return;
+    renderPinModelOptions(key, data.models ?? []);
+  } catch {
+    // direct model ID entry remains available even on failure, but a stale
+    // failure for a provider the user already moved away from must not wipe
+    // out the newer provider's model list.
+    if (isStaleModelResponse(byId(`pin-${key}-provider`).value, provider)) return;
+    renderPinModelOptions(key, []);
+  }
 }
 
 function refreshPinModelsIfNeeded(key, force = false) {
   const provider = byId(`pin-${key}-provider`).value;
   if (!force && lastPinModelProvider[key] === provider) return;
   lastPinModelProvider[key] = provider;
-  if (!provider) { byId(`pin-${key}-model-options`).replaceChildren(); return; }
+  if (!provider) { renderPinModelOptions(key, []); return; }
   loadPinModels(key, provider);
 }
 
@@ -174,9 +230,11 @@ function refreshPinModelsIfNeeded(key, force = false) {
 // workflow switches never silently drop a pin.
 function updatePinEffortUi(key) {
   const provider = byId(`pin-${key}-provider`).value;
-  const modelInput = byId(`pin-${key}-model`);
+  const modelSelect = byId(`pin-${key}-model`);
+  const modelCustom = byId(`pin-${key}-model-custom`);
   const effortSelect = byId(`pin-${key}-effort`);
-  modelInput.disabled = !provider;
+  modelSelect.disabled = !provider;
+  modelCustom.disabled = !provider;
   effortSelect.disabled = !provider;
   const previousEffort = effortSelect.value;
   effortSelect.replaceChildren();
@@ -227,6 +285,7 @@ function updateWorkflowRoleAvailability() {
     row?.classList.toggle('pin-conflict', conflicts.has(key));
     byId(`pin-${key}-provider`).disabled = unused;
     byId(`pin-${key}-model`).disabled = unused || !hasProvider;
+    byId(`pin-${key}-model-custom`).disabled = unused || !hasProvider;
     byId(`pin-${key}-effort`).disabled = unused || !hasProvider;
     byId(`pin-${key}-note`).textContent = ROLE_NOTE_TEXT[status](workflow);
     byId(`pin-${key}-clear`).classList.toggle('hidden', !hasProvider || status === 'active' || status === 'auto-pinned');
@@ -246,7 +305,8 @@ function readPinInputs() {
   const pinInputs = {};
   for (const key of ROLE_PIN_KEYS) {
     pinInputs[key] = { provider: byId(`pin-${key}-provider`).value,
-      model: byId(`pin-${key}-model`).value, effort: byId(`pin-${key}-effort`).value };
+      model: resolveModelSelection(byId(`pin-${key}-model`).value, byId(`pin-${key}-model-custom`).value),
+      effort: byId(`pin-${key}-effort`).value };
   }
   return pinInputs;
 }
@@ -263,7 +323,11 @@ function applyPinsToUi(pins = {}) {
     const pin = pins[key] ?? {};
     byId(`pin-${key}-provider`).value = pin.provider ?? '';
     refreshPinAvailability(key);
-    byId(`pin-${key}-model`).value = pin.model ?? '';
+    const select = byId(`pin-${key}-model`);
+    const custom = byId(`pin-${key}-model-custom`);
+    select.value = modelSelectValueFor(pinModelLists[key] ?? [], pin.model ?? '');
+    custom.value = select.value === CUSTOM_MODEL_VALUE ? (pin.model ?? '') : '';
+    custom.classList.toggle('hidden', select.value !== CUSTOM_MODEL_VALUE);
     byId(`pin-${key}-effort`).value = pin.effort ?? '';
   }
   updateWorkflowRoleAvailability();
@@ -323,11 +387,35 @@ function renderConversation(chat) {
     const text = document.createElement('p'); text.textContent = turn.goal;
     user.append(label, text); root.append(user);
     const answer = document.createElement('div'); answer.className = 'turn-card assistant';
-    const meta = document.createElement('small'); meta.textContent = `AI · ${statusText(turn.status, turn.queuePosition) || turn.status}`;
-    const summary = document.createElement('p'); summary.textContent = turn.summary || turn.error || (turn.status === 'running' ? '작업 중...' : '결과 대기 중');
+    const meta = document.createElement('small'); meta.textContent = `HEAD · ${statusText(turn.status, turn.queuePosition) || turn.status}`;
+    answer.append(meta);
+    if (turn.summary) {
+      // hasFinalAnswer is only ever true for a genuinely completed run that
+      // wrote result.finalAnswer; everything else (legacy summary, errors,
+      // in-progress/failed runs) is labeled so it is never mistaken for one.
+      const box = document.createElement('div'); box.className = `head-answer${turn.hasFinalAnswer ? '' : ' legacy'}`;
+      const label = document.createElement('span'); label.className = 'head-answer-label';
+      label.textContent = turn.hasFinalAnswer ? 'HEAD 최종 답변' : '결과 요약 (이전 버전 기록)';
+      const text = document.createElement('p'); text.textContent = turn.summary;
+      box.append(label, text); answer.append(box);
+    } else {
+      const placeholder = document.createElement('p');
+      placeholder.textContent = turn.error || (['queued', 'running'].includes(turn.status) ? '작업 중입니다. 완료되면 여기에 HEAD 최종 답변이 표시됩니다.' : '아직 최종 답변이 없습니다.');
+      answer.append(placeholder);
+    }
+    if (turn.outputFiles?.length) {
+      const links = document.createElement('div'); links.className = 'turn-output-links';
+      for (const file of turn.outputFiles) {
+        const link = document.createElement('a');
+        link.href = `/api/runs/${encodeURIComponent(turn.runId)}/files/${encodeURIComponent(file.path)}`;
+        link.textContent = `↓ ${file.path}`;
+        links.append(link);
+      }
+      answer.append(links);
+    }
     const open = document.createElement('button'); open.type = 'button'; open.textContent = '진행 기록·결과 보기';
     open.addEventListener('click', async () => { currentRunId = turn.runId; await poll(); selectTab('events'); });
-    answer.append(meta, summary, open); root.append(answer);
+    answer.append(open); root.append(answer);
   }
   root.scrollTop = root.scrollHeight;
 }
@@ -343,59 +431,162 @@ function chatCard(chat) {
   return button;
 }
 
+function projectRenameRow(project, onDone) {
+  const row = document.createElement('div'); row.className = 'project-rename-row';
+  const input = document.createElement('input'); input.type = 'text'; input.maxLength = 120; input.value = project.name;
+  const save = document.createElement('button'); save.type = 'button'; save.className = 'secondary'; save.textContent = '저장';
+  const cancel = document.createElement('button'); cancel.type = 'button'; cancel.className = 'secondary'; cancel.textContent = '취소';
+  save.addEventListener('click', async () => {
+    try {
+      await request(`/api/projects/${project.id}`, { method: 'PATCH', body: JSON.stringify({ name: input.value }) });
+      projectMessage('프로젝트 이름을 변경했습니다.', true);
+      onDone();
+    } catch (error) { projectMessage(error.message); }
+  });
+  cancel.addEventListener('click', onDone);
+  row.append(input, save, cancel);
+  return row;
+}
+
+function projectCard(project) {
+  const card = document.createElement('div'); card.className = 'project-card';
+  const head = document.createElement('div'); head.className = 'project-card-head';
+  const info = document.createElement('div');
+  const title = document.createElement('strong'); title.textContent = project.name;
+  const detail = document.createElement('small'); detail.textContent = project.root;
+  info.append(title, detail); head.append(info);
+  if (project.readOnly) { const badge = document.createElement('span'); badge.className = 'readonly-badge'; badge.textContent = '읽기 전용'; head.append(badge); }
+  card.append(head);
+  const newChat = document.createElement('button'); newChat.type = 'button'; newChat.className = 'secondary project-new-chat';
+  newChat.textContent = '＋ 새 채팅';
+  newChat.addEventListener('click', async () => {
+    try {
+      const chat = await request(`/api/projects/${project.id}/chats`, { method: 'POST' });
+      await selectChat(chat.id);
+      message('새 채팅을 만들었습니다.', true);
+    } catch (error) { message(error.message); }
+  });
+  card.append(newChat);
+  const actions = document.createElement('div'); actions.className = 'project-card-actions';
+  const renameButton = document.createElement('button'); renameButton.type = 'button'; renameButton.className = 'secondary';
+  renameButton.textContent = '이름 변경';
+  const deleteButton = document.createElement('button'); deleteButton.type = 'button'; deleteButton.className = 'secondary danger';
+  deleteButton.textContent = '삭제';
+  renameButton.addEventListener('click', () => {
+    const renameRow = projectRenameRow(project, () => { renameRow.remove(); actions.classList.remove('hidden'); loadProjects(); });
+    actions.classList.add('hidden');
+    card.insertBefore(renameRow, card.querySelector('.project-chats'));
+  });
+  deleteButton.addEventListener('click', async () => {
+    // Client-side Yes/No confirmation happens before any backend call; "No"
+    // (or Escape, or closing the dialog any other way) leaves everything
+    // untouched. The backend only ever deregisters project metadata, never
+    // the workspace folder, chats, runs or attachments.
+    const ok = await confirmDialog(`"${project.name}" 프로젝트를 목록에서 삭제할까요?\n실제 폴더와 채팅·실행 기록은 삭제되지 않으며, 같은 폴더를 다시 등록하면 복원됩니다.`);
+    if (!ok) return;
+    try {
+      await request(`/api/projects/${project.id}`, { method: 'DELETE' });
+      projectMessage('프로젝트를 목록에서 삭제했습니다. 같은 폴더를 다시 등록하면 채팅 기록이 복원됩니다.', true);
+      if (currentChat?.projectId === project.id) { currentChat = null; currentRunId = null; resetComposer(); renderNodes(null); }
+      await loadProjects();
+    } catch (error) { projectMessage(error.message); }
+  });
+  actions.append(renameButton, deleteButton);
+  card.append(actions);
+  const chatsRoot = document.createElement('div'); chatsRoot.className = 'project-chats';
+  if (!project.chats.length) { chatsRoot.innerHTML = '<p class="empty">아직 채팅이 없습니다.</p>'; }
+  else for (const chat of project.chats) chatsRoot.append(chatCard(chat));
+  card.append(chatsRoot);
+  return card;
+}
+
 async function loadProjects() {
   const root = byId('project-list');
   try {
     const data = await request('/api/projects'); root.replaceChildren();
     byId('max-concurrent').textContent = maxConcurrentRuns;
     if (!data.projects.length) { root.textContent = '등록된 프로젝트가 없습니다. 위에서 폴더를 등록하세요.'; return data.projects; }
-    for (const project of data.projects) {
-      const card = document.createElement('div'); card.className = 'project-card';
-      const head = document.createElement('div'); head.className = 'project-card-head';
-      const info = document.createElement('div');
-      const title = document.createElement('strong'); title.textContent = project.name;
-      const detail = document.createElement('small'); detail.textContent = project.root;
-      info.append(title, detail); head.append(info);
-      if (project.readOnly) { const badge = document.createElement('span'); badge.className = 'readonly-badge'; badge.textContent = '읽기 전용'; head.append(badge); }
-      card.append(head);
-      const newChat = document.createElement('button'); newChat.type = 'button'; newChat.className = 'secondary project-new-chat';
-      newChat.textContent = '＋ 새 채팅';
-      newChat.addEventListener('click', async () => {
-        try {
-          const chat = await request(`/api/projects/${project.id}/chats`, { method: 'POST' });
-          await selectChat(chat.id);
-          message('새 채팅을 만들었습니다.', true);
-        } catch (error) { message(error.message); }
-      });
-      card.append(newChat);
-      const chatsRoot = document.createElement('div'); chatsRoot.className = 'project-chats';
-      if (!project.chats.length) { chatsRoot.innerHTML = '<p class="empty">아직 채팅이 없습니다.</p>'; }
-      else for (const chat of project.chats) chatsRoot.append(chatCard(chat));
-      card.append(chatsRoot);
-      root.append(card);
-    }
+    for (const project of data.projects) root.append(projectCard(project));
     return data.projects;
   } catch (error) { root.textContent = error.message; return []; }
 }
 
+async function loadArchivedProjects() {
+  const root = byId('archive-list');
+  if (root.classList.contains('hidden')) return;
+  try {
+    const data = await request('/api/projects?archived=1');
+    root.replaceChildren();
+    if (!data.projects.length) { root.textContent = '보관된 프로젝트가 없습니다.'; return; }
+    for (const project of data.projects) {
+      const card = document.createElement('div'); card.className = 'project-card';
+      const title = document.createElement('strong'); title.textContent = project.name;
+      const detail = document.createElement('small'); detail.textContent = `${project.root} · 삭제됨 (같은 폴더를 다시 등록하면 복원됩니다)`;
+      card.append(title, detail);
+      root.append(card);
+    }
+  } catch (error) { root.textContent = error.message; }
+}
+
+byId('toggle-archive').addEventListener('click', async () => {
+  const root = byId('archive-list');
+  const hidden = root.classList.toggle('hidden');
+  byId('toggle-archive').textContent = hidden ? '▸ 삭제(보관)된 프로젝트 보기' : '▾ 삭제(보관)된 프로젝트 숨기기';
+  if (!hidden) await loadArchivedProjects();
+});
+
+const LEGACY_RUNS_PAGE_SIZE = 12;
+let legacyRunsOffset = 0;
+
 async function loadLegacyRuns() {
+  legacyRunsOffset = 0;
+  byId('legacy-list').replaceChildren();
+  await loadMoreLegacyRuns();
+}
+
+async function loadMoreLegacyRuns() {
   const root = byId('legacy-list');
   try {
-    const data = await request('/api/runs'); root.replaceChildren();
-    const runs = data.runs.filter(run => !run.chatId).slice(0, 12);
-    if (!runs.length) { root.textContent = '이전 방식의 실행 기록이 없습니다.'; return; }
+    const data = await request(`/api/runs?unlinked=1&limit=${LEGACY_RUNS_PAGE_SIZE}&offset=${legacyRunsOffset}`);
+    byId('legacy-more')?.remove();
+    if (!legacyRunsOffset && !data.runs.length) { root.textContent = '채팅이 없던 이전 방식의 실행 기록이 없습니다.'; return; }
+    const runs = data.runs;
     for (const run of runs) {
-      const button = document.createElement('button'); button.type = 'button'; button.className = 'chat-card';
+      const card = document.createElement('div'); card.className = 'legacy-run-card';
       const title = document.createElement('strong'); title.textContent = run.goal.slice(0, 65);
-      const detail = document.createElement('small'); detail.textContent = `${run.status} · ${new Date(run.createdAt).toLocaleString('ko-KR')}`;
-      button.append(title, detail);
-      button.addEventListener('click', async () => {
+      const detail = document.createElement('small'); detail.textContent = `${statusText(run.status, run.queuePosition) || run.status} · ${new Date(run.createdAt).toLocaleString('ko-KR')}`;
+      card.append(title, detail);
+      const actions = document.createElement('div'); actions.className = 'legacy-run-actions';
+      const viewButton = document.createElement('button'); viewButton.type = 'button'; viewButton.className = 'secondary';
+      viewButton.textContent = '로그 보기';
+      viewButton.addEventListener('click', async () => {
         currentChat = null; currentState = null; currentRunId = run.id;
-        byId('current-chat-label').textContent = '이전 실행 기록 · 이어서 대화하려면 새 채팅을 만드세요.';
+        byId('current-chat-label').textContent = '이전 실행 기록 · 로그 전용 보기';
         byId('conversation').textContent = run.goal;
         await poll();
+        selectTab('events');
       });
-      root.append(button);
+      const continueButton = document.createElement('button'); continueButton.type = 'button'; continueButton.className = 'secondary';
+      continueButton.textContent = '채팅으로 이어가기';
+      continueButton.addEventListener('click', async () => {
+        try {
+          const chat = await request(`/api/runs/${encodeURIComponent(run.id)}/continue`, { method: 'POST' });
+          await selectChat(chat.id);
+          await loadLegacyRuns();
+          message('이 실행을 새 채팅으로 이어갑니다. 결과 파일과 기록은 그대로 보존됩니다.', true);
+        } catch (error) { message(error.message); }
+      });
+      actions.append(viewButton, continueButton);
+      card.append(actions);
+      root.append(card);
+    }
+    legacyRunsOffset += runs.length;
+    if (legacyRunsOffset < data.total) {
+      const moreButton = document.createElement('button'); moreButton.id = 'legacy-more'; moreButton.type = 'button';
+      moreButton.className = 'secondary legacy-more';
+      moreButton.textContent = `더 보기 (${data.total - legacyRunsOffset}개 더 있음)`;
+      moreButton.addEventListener('click', () => loadMoreLegacyRuns());
+      root.append(moreButton);
     }
   } catch (error) { root.textContent = error.message; }
 }

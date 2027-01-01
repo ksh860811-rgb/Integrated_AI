@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { validateWorkspaceRoot } from './safety.mjs';
 
 export class ChatStore {
   constructor(runsRoot, runStore) {
@@ -80,10 +81,30 @@ export class ChatStore {
     const chat = this.read(id);
     return { ...chat, turns: chat.turns.map(turn => {
       const state = this.runStore.read(turn.runId);
+      // hasFinalAnswer distinguishes a true HEAD final answer (result.finalAnswer)
+      // from a legacy run's plain result.summary, so the UI never implies an old
+      // run produced a HEAD answer it never actually wrote.
       return { ...turn, status: state.status, stage: state.stage, error: state.error,
-        queuePosition: state.queuePosition ?? null,
+        queuePosition: state.queuePosition ?? null, hasFinalAnswer: Boolean(state.result?.finalAnswer),
         summary: state.result?.finalAnswer ?? state.result?.summary ?? '', outputFiles: this.runStore.outputFiles(turn.runId) };
     }) };
+  }
+
+  // Turns a legacy (pre-chat, or otherwise still unlinked) run into a new
+  // chat using its own recorded workspace and goal as the chat's first turn.
+  // Never creates a new run or touches its outputs: the existing run id is
+  // just attached as the chat's first turn. Throws a clear error instead of
+  // inventing a workspace when the run has no valid recorded root, or is
+  // already linked to a chat.
+  adoptLegacyRun(config, projects, run) {
+    if (run.request.chatId) throw new Error('이미 채팅에 연결된 실행입니다. 해당 채팅을 여세요.');
+    let root;
+    try { root = validateWorkspaceRoot(config, run.request.workspaceRoot); }
+    catch { throw new Error('이 실행 기록에는 유효한 작업 폴더 정보가 없어 채팅으로 이어갈 수 없습니다.'); }
+    const project = projects.ensureForRoot(config, root);
+    const chat = this.create(project.id, root, project.readOnly);
+    this.addTurn(chat.id, run.id, run.request.goal);
+    return chat;
   }
 
   history(id) {

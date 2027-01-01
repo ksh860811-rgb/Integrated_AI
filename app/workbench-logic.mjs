@@ -103,6 +103,43 @@ export function roleDisplay(key, { resolvedRoles, resolvedModels, resolvedEffort
   return { provider: null, model: '', effort: '' };
 }
 
+// The role-pin model control is a <select> populated from /api/models, plus
+// this sentinel option for a model id that CLI discovery and config.modelOptions
+// don't list. Picking it reveals a plain text fallback input instead of
+// fabricating/disabling anything.
+export const CUSTOM_MODEL_VALUE = '__custom__';
+
+// Which <select> option should be active for a given already-chosen model:
+// the model itself if it's in the known list, the custom sentinel if a model
+// is set but unlisted (e.g. restoring a chat's prior pin after the list
+// changed), or blank ("CLI 기본값") if none is set.
+export function modelSelectValueFor(models, currentModel) {
+  if (!currentModel) return '';
+  return models.includes(currentModel) ? currentModel : CUSTOM_MODEL_VALUE;
+}
+
+// The effective model string to submit: the select's value normally, or the
+// free-text fallback input's value when the custom sentinel is selected.
+export function resolveModelSelection(selectValue, customValue) {
+  return selectValue === CUSTOM_MODEL_VALUE ? String(customValue ?? '').trim() : selectValue;
+}
+
+// True when a /api/models response (success or failure) for `requestedProvider`
+// arrived after the user already switched that role's provider select to
+// something else, so it must be discarded instead of overwriting the newer
+// provider's model list (or wiping it to []).
+export function isStaleModelResponse(currentProvider, requestedProvider) {
+  return currentProvider !== requestedProvider;
+}
+
+// Resolves an in-app confirmation dialog's outcome to a delete/no-delete
+// decision. Only an explicit "yes" (the Yes button) must trigger a DELETE;
+// "no", Escape, and any other way of dismissing the dialog (which never set
+// returnValue to "yes") must all resolve to false, identically to "no".
+export function isDeleteConfirmed(dialogReturnValue) {
+  return dialogReturnValue === 'yes';
+}
+
 // Concise explanation of HEAD's workflow decision for the composer, shown
 // after a plan resolves; falls back to a pre-run description of the
 // currently selected workflow.

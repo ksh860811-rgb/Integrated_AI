@@ -113,9 +113,12 @@ const server = http.createServer(async (req, res) => {
       return reply(res, 200, { folder });
     }
     if (req.method === 'GET' && pathname === '/api/projects') {
+      const archived = url.searchParams.get('archived') === '1';
       const allChats = chats.listAll();
-      return reply(res, 200, { projects: projects.list().map(project => ({ id: project.id, name: project.name,
-        root: project.root, readOnly: project.readOnly, createdAt: project.createdAt, updatedAt: project.updatedAt,
+      return reply(res, 200, { projects: projects.list(archived).filter(project => Boolean(project.archivedAt) === archived)
+        .map(project => ({ id: project.id, name: project.name,
+        root: project.root, readOnly: project.readOnly, archivedAt: project.archivedAt ?? null,
+        createdAt: project.createdAt, updatedAt: project.updatedAt,
         chats: allChats.filter(chat => chat.projectId === project.id).map(chat => {
           const latest = chat.turns.at(-1);
           const latestState = latest ? store.read(latest.runId) : null;
@@ -126,6 +129,22 @@ const server = http.createServer(async (req, res) => {
     if (req.method === 'POST' && pathname === '/api/projects') {
       const body = await readJson(req);
       return reply(res, 201, projects.register(config, body.root, body.name));
+    }
+    const projectItemMatch = pathname.match(/^\/api\/projects\/([a-f0-9-]{36})$/);
+    if (projectItemMatch && req.method === 'PATCH') {
+      const body = await readJson(req);
+      return reply(res, 200, projects.rename(projectItemMatch[1], body.name));
+    }
+    if (projectItemMatch && req.method === 'DELETE') {
+      const id = projectItemMatch[1];
+      projects.read(id); // throws a clear 404-ish error if the id is unknown
+      const active = chats.listAll().filter(chat => chat.projectId === id).some(chat =>
+        chat.turns.some(turn => {
+          try { return ['queued', 'running'].includes(store.read(turn.runId).status); } catch { return false; }
+        }));
+      if (active) throw new Error('이 프로젝트에 진행 중이거나 대기 중인 작업이 있어 삭제할 수 없습니다.');
+      projects.archive(id);
+      return reply(res, 200, { ok: true });
     }
     const projectChatsMatch = pathname.match(/^\/api\/projects\/([a-f0-9-]{36})\/chats$/);
     if (req.method === 'POST' && projectChatsMatch) {
@@ -188,7 +207,16 @@ const server = http.createServer(async (req, res) => {
       }
     }
     if (req.method === 'GET' && pathname === '/api/runs') {
-      return reply(res, 200, { runs: store.list().map(state => ({ id: state.id, status: state.status,
+      // Bounded pagination (?unlinked=1&limit=&offset=) lets the legacy-runs UI
+      // page through every unlinked run without ever loading them all into one
+      // response or silently hiding anything past a fixed cap.
+      const unlinkedOnly = url.searchParams.get('unlinked') === '1';
+      const limit = Math.min(Math.max(parseInt(url.searchParams.get('limit'), 10) || 50, 1), 50);
+      const offset = Math.max(parseInt(url.searchParams.get('offset'), 10) || 0, 0);
+      let all = store.listAll();
+      if (unlinkedOnly) all = all.filter(state => !state.request.chatId);
+      const page = all.slice(offset, offset + limit);
+      return reply(res, 200, { total: all.length, runs: page.map(state => ({ id: state.id, status: state.status,
         stage: state.stage, createdAt: state.createdAt, goal: state.request.goal, queuePosition: state.queuePosition ?? null,
         workflow: state.request.workflow, chatId: state.request.chatId ?? null })) });
     }
@@ -213,6 +241,11 @@ const server = http.createServer(async (req, res) => {
         store.update(id, { status: 'queued', stage: 'queued', error: null });
         scheduler.submit(id);
         return reply(res, 200, { ok: true });
+      }
+      if (req.method === 'POST' && action === 'continue') {
+        const chat = chats.adoptLegacyRun(config, projects, state);
+        store.update(id, { request: { ...state.request, chatId: chat.id } });
+        return reply(res, 201, chats.view(chat.id));
       }
       if (req.method === 'GET' && action.startsWith('files/')) {
         const relative = action.slice(6);
