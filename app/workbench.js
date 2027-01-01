@@ -1,7 +1,7 @@
 import { ROLE_PIN_KEYS, ROLE_DEFAULTS, ROLE_PIN_LABELS, ROLE_STYLE, WORKFLOW_LABELS,
   allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay, workflowExplainText,
   roleAvailability, CUSTOM_MODEL_VALUE, modelSelectValueFor, resolveModelSelection, isStaleModelResponse,
-  isDeleteConfirmed } from './workbench-logic.mjs';
+  isDeleteConfirmed, transferLineHidden } from './workbench-logic.mjs';
 
 const byId = id => document.getElementById(id);
 const form = byId('run-form');
@@ -751,8 +751,15 @@ byId('workflow').addEventListener('change', () => {
   if (!currentState) renderNodes(null);
 });
 byId('rounds').addEventListener('input', () => { byId('round-value').textContent = `${byId('rounds').value}회`; });
+// Single source of truth for the "외부 AI 전송 확인" checkbox's visibility:
+// it must be shown whenever mock is OFF and hidden whenever mock is ON, and
+// this must hold after first load, health polling, reconnect, and chat
+// switching -- never just set once and left stale by an unrelated refresh.
+function syncTransferVisibility() {
+  byId('transfer-line').classList.toggle('hidden', transferLineHidden(byId('mock').checked));
+}
 byId('mock').addEventListener('change', () => {
-  byId('transfer-line').classList.toggle('hidden', byId('mock').checked);
+  syncTransferVisibility();
   byId('transfer').checked = false;
 });
 for (const tab of document.querySelectorAll('.tab')) tab.addEventListener('click', () => selectTab(tab.dataset.tab));
@@ -791,7 +798,7 @@ async function refreshHealth(firstLoad = false) {
     if (firstLoad) byId('workspace-path').value = health.sourceRoot;
     byId('rounds').max = health.maxRounds;
     byId('connection').textContent = '서버 연결됨';
-    byId('transfer-line').classList.add('hidden');
+    syncTransferVisibility();
     // Never reset user-selected pins on a (re)connect; only refresh
     // availability labels. Model lists are only refetched on first load or
     // when reconnecting after a drop, not on every 5s health tick.
@@ -818,6 +825,7 @@ async function initialize() {
   updateWorkflowRoleAvailability();
   renderWorkflowExplain();
   renderNodes(null);
+  syncTransferVisibility();
   const connected = await refreshHealth(true);
   try {
     await loadProjects();

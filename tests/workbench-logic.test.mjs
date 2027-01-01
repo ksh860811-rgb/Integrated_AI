@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { allowedRoleKeysFor, collectPins, incompatiblePinKeys, roleForStage, activeRoleKeys, roleDisplay,
   workflowExplainText, roleAvailability, CUSTOM_MODEL_VALUE, modelSelectValueFor, resolveModelSelection,
-  isStaleModelResponse, isDeleteConfirmed } from '../app/workbench-logic.mjs';
+  isStaleModelResponse, isDeleteConfirmed, transferLineHidden } from '../app/workbench-logic.mjs';
 
 test('isDeleteConfirmed: only an explicit "yes" return value confirms deletion', () => {
   assert.equal(isDeleteConfirmed('yes'), true);
@@ -10,6 +10,20 @@ test('isDeleteConfirmed: only an explicit "yes" return value confirms deletion',
   assert.equal(isDeleteConfirmed(''), false); // Escape / native cancel leaves returnValue unset
   assert.equal(isDeleteConfirmed(undefined), false);
   assert.equal(isDeleteConfirmed('Yes'), false); // exact match only, no case coercion
+});
+
+test('transferLineHidden: stays in sync with mock across repeated refreshes, never hides independently of it', () => {
+  // Regression for the external-transfer checkbox being permanently hidden:
+  // a 5s health-poll tick used to force the row hidden regardless of mock.
+  // Every refresh path (first load, health poll, reconnect, chat switch) must
+  // call this same function, so simulating many repeated calls with mock off
+  // must never flip to hidden on its own.
+  let mockChecked = false;
+  for (let tick = 0; tick < 20; tick++) assert.equal(transferLineHidden(mockChecked), false);
+  mockChecked = true;
+  for (let tick = 0; tick < 20; tick++) assert.equal(transferLineHidden(mockChecked), true);
+  mockChecked = false;
+  assert.equal(transferLineHidden(mockChecked), false);
 });
 
 test('allowedRoleKeysFor: auto allows every pin slot, explicit workflows restrict to their own roles plus an optional reviewer', () => {

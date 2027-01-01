@@ -132,6 +132,16 @@ export function isStaleModelResponse(currentProvider, requestedProvider) {
   return currentProvider !== requestedProvider;
 }
 
+// Whether the "외부 AI 전송 확인" row should be hidden: true only while mock
+// is on. Every UI refresh path (first load, health poll, reconnect, chat
+// switch) must derive visibility from this single function instead of
+// hardcoding a value, so none of them can drift out of sync with the mock
+// checkbox (the cause of the checkbox going permanently invisible: a 5s
+// health-poll handler used to force it hidden unconditionally).
+export function transferLineHidden(mockChecked) {
+  return mockChecked === true;
+}
+
 // Resolves an in-app confirmation dialog's outcome to a delete/no-delete
 // decision. Only an explicit "yes" (the Yes button) must trigger a DELETE;
 // "no", Escape, and any other way of dismissing the dialog (which never set
